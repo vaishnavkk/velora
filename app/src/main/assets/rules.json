@@ -1,0 +1,141 @@
+{
+  "specialZones": {
+    "schoolZoneKmh": 25,
+    "hospitalZoneKmh": 25,
+    "fallbackKmh": 50
+  },
+  "states": {
+    "KL": {
+      "name": "Kerala",
+      "citation": "Kerala G.O.(P) No. 15/2023/Tran amended by G.O.(P) No. 9/2024/Trans",
+      "tolerancePercent": 5,
+      "limits": {
+        "M1_CAR": {
+          "nhSixLaneDivided": 100,
+          "nhFourLaneDivided": 100,
+          "nhOther": 90,
+          "shFourLaneDivided": 90,
+          "shOtherOrMdr": 80,
+          "cityLimit": 50,
+          "otherRoad": 70,
+          "statewideCap": 100
+        },
+        "M2_M3_BUS": {
+          "nhSixLaneDivided": 90,
+          "nhFourLaneDivided": 90,
+          "nhOther": 85,
+          "shFourLaneDivided": 80,
+          "shOtherOrMdr": 70,
+          "cityLimit": 50,
+          "otherRoad": 60,
+          "statewideCap": 90
+        },
+        "N_GOODS": {
+          "nhSixLaneDivided": 80,
+          "nhFourLaneDivided": 80,
+          "nhOther": 70,
+          "shFourLaneDivided": 70,
+          "shOtherOrMdr": 65,
+          "cityLimit": 50,
+          "otherRoad": 60,
+          "statewideCap": 80
+        },
+        "TWO_WHEELER": {
+          "nhSixLaneDivided": 60,
+          "nhFourLaneDivided": 60,
+          "nhOther": 60,
+          "shFourLaneDivided": 60,
+          "shOtherOrMdr": 60,
+          "cityLimit": 50,
+          "otherRoad": 60,
+          "statewideCap": 60
+        },
+        "THREE_WHEELER": {
+          "nhSixLaneDivided": 50,
+          "nhFourLaneDivided": 50,
+          "nhOther": 50,
+          "shFourLaneDivided": 50,
+          "shOtherOrMdr": 50,
+          "cityLimit": 50,
+          "otherRoad": 50,
+          "statewideCap": 50
+        }
+      }
+    },
+    "TN": {
+      "name": "Tamil Nadu",
+      "citation": "MoRTH S.O. 1522(E) + TN City Orders",
+      "tolerancePercent": 0,
+      "limits": {
+        "M1_CAR": {
+          "nhSixLaneDivided": 100,
+          "nhFourLaneDivided": 100,
+          "nhOther": 70,
+          "shFourLaneDivided": 100,
+          "shOtherOrMdr": 70,
+          "cityLimit": 70,
+          "otherRoad": 70,
+          "statewideCap": 120
+        },
+        "TWO_WHEELER": {
+          "nhSixLaneDivided": 80,
+          "nhFourLaneDivided": 80,
+          "nhOther": 60,
+          "shFourLaneDivided": 80,
+          "shOtherOrMdr": 60,
+          "cityLimit": 60,
+          "otherRoad": 60,
+          "statewideCap": 80
+        },
+        "M2_M3_BUS": {
+          "nhSixLaneDivided": 90,
+          "nhFourLaneDivided": 90,
+          "nhOther": 60,
+          "shFourLaneDivided": 90,
+          "shOtherOrMdr": 60,
+          "cityLimit": 60,
+          "otherRoad": 60,
+          "statewideCap": 100
+        },
+        "N_GOODS": {
+          "nhSixLaneDivided": 80,
+          "nhFourLaneDivided": 80,
+          "nhOther": 60,
+          "shFourLaneDivided": 80,
+          "shOtherOrMdr": 60,
+          "cityLimit": 60,
+          "otherRoad": 60,
+          "statewideCap": 80
+        },
+        "THREE_WHEELER": {
+          "nhSixLaneDivided": 50,
+          "nhFourLaneDivided": 50,
+          "nhOther": 50,
+          "shFourLaneDivided": 50,
+          "shOtherOrMdr": 50,
+          "cityLimit": 50,
+          "otherRoad": 50,
+          "statewideCap": 50
+        }
+      }
+    }
+  },
+  "cityOverrides": {
+    "Chennai": {
+      "M1_CAR": 60,
+      "M2_M3_BUS": 50,
+      "N_GOODS": 50,
+      "TWO_WHEELER": 50,
+      "THREE_WHEELER": 40,
+      "residentialKmh": 30
+    },
+    "Tirunelveli": {
+      "M1_CAR": 30,
+      "M2_M3_BUS": 30,
+      "N_GOODS": 30,
+      "TWO_WHEELER": 30,
+      "THREE_WHEELER": 30,
+      "residentialKmh": 30
+    }
+  }
+}
