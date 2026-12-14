@@ -42,6 +42,8 @@ interface RoadLookupRepository {
     ): OsmRoadContext?
 }
 
+class OverpassLookupException(message: String) : Exception(message)
+
 @Serializable
 data class CachedPoint(
     val lat: Double,
@@ -109,16 +111,35 @@ class OverpassRoadLookupRepository(
         val nowMs = System.currentTimeMillis()
         val canAttemptNetwork = currentCache == null || (nowMs - lastFailedRefreshMs) >= FAILED_REFRESH_COOLDOWN_MS
 
+        var refreshFailed = false
         if (needsRefresh && canAttemptNetwork) {
             val fetched = fetchCorridorFromOverpass(latitude, longitude)
-            if (fetched != null && fetched.ways.isNotEmpty()) {
-                saveCacheSnapshot(fetched)
+            if (fetched != null) {
+                if (fetched.ways.isNotEmpty() || currentCache == null) {
+                    saveCacheSnapshot(fetched)
+                }
             } else {
                 lastFailedRefreshMs = nowMs
+                refreshFailed = true
             }
         }
 
-        val activeSnapshot = memoryCache ?: return@withContext null
+        val activeSnapshot = memoryCache
+        if (activeSnapshot == null) {
+            if (refreshFailed) throw OverpassLookupException("Overpass lookup failed with no cache")
+            return@withContext null
+        }
+
+        val distFromActiveCenter = haversineMeters(
+            activeSnapshot.centerLat,
+            activeSnapshot.centerLon,
+            latitude,
+            longitude,
+        )
+        if (distFromActiveCenter >= CORRIDOR_RADIUS_METERS && (refreshFailed || needsRefresh)) {
+            throw OverpassLookupException("Outside cached corridor during network/cooldown window")
+        }
+
         matchSnapshotLocally(activeSnapshot, latitude, longitude, bearingDegrees)
     }
 
@@ -197,7 +218,8 @@ class OverpassRoadLookupRepository(
 
         const val CACHE_REFRESH_DISTANCE_METERS = 1_200.0
         const val CORRIDOR_RADIUS_METERS = 2_000
-        const val MAX_ROAD_SNAP_METERS = 35.0
+        const val MAX_ROAD_SNAP_METERS = 22.0
+        const val MAX_BEARING_ALIGNMENT_DEG = 35.0
         const val MAX_HAZARD_RADIUS_METERS = 90.0
         private const val FAILED_REFRESH_COOLDOWN_MS = 15_000L
 
@@ -245,7 +267,7 @@ class OverpassRoadLookupRepository(
             val lon = String.format(Locale.US, "%.6f", longitude)
             return """
                 [out:json][timeout:15];
-                way(around:$CORRIDOR_RADIUS_METERS,$lat,$lon)["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential)$"];
+                way(around:$CORRIDOR_RADIUS_METERS,$lat,$lon)["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service)$"]["service"!~"^(parking_aisle|driveway)$"];
                 out tags geom;
                 nwr(around:$CORRIDOR_RADIUS_METERS,$lat,$lon)["amenity"~"^(school|hospital)$"];
                 out center tags;
@@ -539,7 +561,11 @@ class OverpassRoadLookupRepository(
             val roadName = tags["name"]?.trim()?.takeIf { it.isNotEmpty() }
                 ?: parsedRefs.firstOrNull()
                 ?: rawRef
-                ?: highway?.replace('_', ' ')?.replaceFirstChar { it.uppercaseChar() }
+                ?: if (highway in MAJOR_CLASSIFIED_NAMING_TAGS) {
+                    highway?.replace('_', ' ')?.replaceFirstChar { it.uppercaseChar() }
+                } else {
+                    null
+                }
 
             return OsmRoadContext(
                 roadName = roadName,
@@ -575,32 +601,41 @@ class OverpassRoadLookupRepository(
             bearingDegrees: Float?,
         ): RoadWayCandidate {
             if (candidates.size == 1) return candidates.first()
-            return candidates.minBy { candidate ->
-                val bearingPenalty = if (bearingDegrees != null && candidate.segmentBearingDeg != null) {
-                    val oneway = candidate.tags["oneway"]?.trim()?.lowercase(Locale.US)
-                    val diffDeg = when (oneway) {
-                        "yes", "true", "1" -> angularDifferenceDeg(
-                            bearingDegrees.toDouble(),
-                            candidate.segmentBearingDeg,
-                        )
-                        "-1" -> angularDifferenceDeg(
+
+            fun bearingDiffFor(candidate: RoadWayCandidate): Double? {
+                if (bearingDegrees == null || candidate.segmentBearingDeg == null) return null
+                val oneway = candidate.tags["oneway"]?.trim()?.lowercase(Locale.US)
+                return when (oneway) {
+                    "yes", "true", "1" -> angularDifferenceDeg(
+                        bearingDegrees.toDouble(),
+                        candidate.segmentBearingDeg,
+                    )
+                    "-1" -> angularDifferenceDeg(
+                        bearingDegrees.toDouble(),
+                        (candidate.segmentBearingDeg + 180.0) % 360.0,
+                    )
+                    else -> minOf(
+                        angularDifferenceDeg(bearingDegrees.toDouble(), candidate.segmentBearingDeg),
+                        angularDifferenceDeg(
                             bearingDegrees.toDouble(),
                             (candidate.segmentBearingDeg + 180.0) % 360.0,
-                        )
-                        else -> minOf(
-                            angularDifferenceDeg(bearingDegrees.toDouble(), candidate.segmentBearingDeg),
-                            angularDifferenceDeg(
-                                bearingDegrees.toDouble(),
-                                (candidate.segmentBearingDeg + 180.0) % 360.0,
-                            ),
-                        )
-                    }
-                    diffDeg * 0.75
-                } else {
-                    0.0
+                        ),
+                    )
                 }
-                candidate.distanceMeters + bearingPenalty + highwayPenaltyMeters(candidate.tags["highway"])
             }
+
+            val scored = candidates.map { it to bearingDiffFor(it) }
+            val aligned = if (bearingDegrees != null) {
+                scored.filter { (_, diff) -> diff != null && diff <= MAX_BEARING_ALIGNMENT_DEG }
+            } else {
+                emptyList()
+            }
+            val pool = if (aligned.isNotEmpty()) aligned else scored
+
+            return pool.minBy { (candidate, diffDeg) ->
+                val bearingPenalty = (diffDeg ?: 0.0) * 0.65
+                candidate.distanceMeters + bearingPenalty + highwayPenaltyMeters(candidate.tags["highway"])
+            }.first
         }
 
         private fun parseStateFromTags(tags: Map<String, String>): StateCode? {
@@ -657,10 +692,18 @@ class OverpassRoadLookupRepository(
                 .distinct()
         }
 
+        private val MAJOR_CLASSIFIED_NAMING_TAGS = setOf(
+            "motorway",
+            "trunk",
+            "primary",
+            "secondary",
+            "tertiary",
+        )
+
         private fun highwayPenaltyMeters(highway: String?): Double = when (highway?.lowercase(Locale.US)) {
             "motorway", "trunk", "primary" -> 0.0
             "secondary", "tertiary" -> 1.5
-            "unclassified", "residential" -> 3.5
+            "unclassified", "residential", "living_street", "service", "track" -> 3.5
             else -> 8.0
         }
 

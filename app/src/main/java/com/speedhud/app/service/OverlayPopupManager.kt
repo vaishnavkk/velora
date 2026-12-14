@@ -9,7 +9,6 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
-import android.graphics.SweepGradient
 import android.graphics.Typeface
 import android.provider.Settings
 import android.util.TypedValue
@@ -32,53 +31,60 @@ class OverlayPopupManager(private val context: Context) {
     private var isHiding: Boolean = false
 
     fun showOrUpdate(state: DrivingHudState) {
-        if (!Settings.canDrawOverlays(context)) {
-            hide()
-            return
-        }
-
-        val existing = popupView
-        if (existing != null) {
-            if (isHiding) {
-                isHiding = false
-                existing.animate().cancel()
-                existing.animate()
-                    .alpha(1f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setDuration(180L)
-                    .setInterpolator(DecelerateInterpolator())
-                    .withEndAction(null)
-                    .start()
-            }
-            existing.updateState(state)
-            return
-        }
-
-        val widthPx = dp(86f).toInt()
-        val heightPx = dp(112f).toInt()
-        val params = WindowManager.LayoutParams(
-            widthPx,
-            heightPx,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = dp(12f).toInt()
-            y = dp(140f).toInt()
-        }
-
-        val view = HudPopupView(context).apply {
-            alpha = 0f
-            scaleX = 0.85f
-            scaleY = 0.85f
-            updateState(state)
-            setOnTouchListener(createDragTouchListener(params, this))
-        }
-
         runCatching {
+            if (!Settings.canDrawOverlays(context)) {
+                hide()
+                return
+            }
+
+            val existing = popupView
+            if (existing != null) {
+                if (!existing.isAttachedToWindow) {
+                    runCatching { windowManager.removeViewImmediate(existing) }
+                    popupView = null
+                    layoutParams = null
+                    isHiding = false
+                } else {
+                    if (isHiding) {
+                        isHiding = false
+                        existing.animate().cancel()
+                        existing.animate()
+                            .alpha(1f)
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .setDuration(180L)
+                            .setInterpolator(DecelerateInterpolator())
+                            .withEndAction(null)
+                            .start()
+                    }
+                    existing.updateState(state)
+                    return
+                }
+            }
+
+            val widthPx = dp(86f).toInt()
+            val heightPx = dp(112f).toInt()
+            val params = WindowManager.LayoutParams(
+                widthPx,
+                heightPx,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT,
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = dp(12f).toInt()
+                y = dp(140f).toInt()
+            }
+
+            val view = HudPopupView(context).apply {
+                alpha = 0f
+                scaleX = 0.85f
+                scaleY = 0.85f
+                updateState(state)
+                setOnTouchListener(createDragTouchListener(params, this))
+            }
+
             windowManager.addView(view, params)
             popupView = view
             layoutParams = params
@@ -94,28 +100,41 @@ class OverlayPopupManager(private val context: Context) {
     }
 
     fun hide() {
-        val view = popupView ?: return
-        if (isHiding) return
-        isHiding = true
-        snapAnimator?.cancel()
-        snapAnimator = null
+        runCatching {
+            val view = popupView ?: return
+            if (isHiding) return
+            isHiding = true
+            snapAnimator?.cancel()
+            snapAnimator = null
 
-        view.animate().cancel()
-        view.animate()
-            .alpha(0f)
-            .scaleX(0.85f)
-            .scaleY(0.85f)
-            .setDuration(180L)
-            .setInterpolator(DecelerateInterpolator())
-            .withEndAction {
-                if (popupView === view && isHiding) {
-                    popupView = null
-                    layoutParams = null
-                    isHiding = false
-                    runCatching { windowManager.removeView(view) }
-                }
+            if (!view.isAttachedToWindow) {
+                popupView = null
+                layoutParams = null
+                isHiding = false
+                return
             }
-            .start()
+
+            view.animate().cancel()
+            view.animate()
+                .alpha(0f)
+                .scaleX(0.85f)
+                .scaleY(0.85f)
+                .setDuration(180L)
+                .setInterpolator(DecelerateInterpolator())
+                .withEndAction {
+                    runCatching {
+                        if (popupView === view && isHiding) {
+                            popupView = null
+                            layoutParams = null
+                            isHiding = false
+                            if (view.isAttachedToWindow) {
+                                windowManager.removeView(view)
+                            }
+                        }
+                    }
+                }
+                .start()
+        }
     }
 
     private fun createDragTouchListener(
@@ -168,27 +187,29 @@ class OverlayPopupManager(private val context: Context) {
     }
 
     private fun snapToNearestEdge(view: View, params: WindowManager.LayoutParams) {
-        val metrics = context.resources.displayMetrics
-        val marginPx = dp(12f).toInt()
-        val viewWidth = if (view.width > 0) view.width else params.width
-        val viewHeight = if (view.height > 0) view.height else params.height
-        val maxX = (metrics.widthPixels - viewWidth - marginPx).coerceAtLeast(marginPx)
-        val maxY = (metrics.heightPixels - viewHeight - dp(24f).toInt()).coerceAtLeast(marginPx)
+        runCatching {
+            val metrics = context.resources.displayMetrics
+            val marginPx = dp(12f).toInt()
+            val viewWidth = if (view.width > 0) view.width else params.width
+            val viewHeight = if (view.height > 0) view.height else params.height
+            val maxX = (metrics.widthPixels - viewWidth - marginPx).coerceAtLeast(marginPx)
+            val maxY = (metrics.heightPixels - viewHeight - dp(24f).toInt()).coerceAtLeast(marginPx)
 
-        params.y = params.y.coerceIn(dp(24f).toInt(), maxY)
-        val targetX = if (params.x + viewWidth / 2 < metrics.widthPixels / 2) marginPx else maxX
+            params.y = params.y.coerceIn(dp(24f).toInt(), maxY)
+            val targetX = if (params.x + viewWidth / 2 < metrics.widthPixels / 2) marginPx else maxX
 
-        snapAnimator?.cancel()
-        snapAnimator = ValueAnimator.ofInt(params.x, targetX).apply {
-            duration = 240L
-            interpolator = DecelerateInterpolator()
-            addUpdateListener { anim ->
-                if (popupView === view && view.isAttachedToWindow) {
-                    params.x = anim.animatedValue as Int
-                    runCatching { windowManager.updateViewLayout(view, params) }
+            snapAnimator?.cancel()
+            snapAnimator = ValueAnimator.ofInt(params.x, targetX).apply {
+                duration = 240L
+                interpolator = DecelerateInterpolator()
+                addUpdateListener { anim ->
+                    if (popupView === view && view.isAttachedToWindow) {
+                        params.x = anim.animatedValue as Int
+                        runCatching { windowManager.updateViewLayout(view, params) }
+                    }
                 }
+                start()
             }
-            start()
         }
     }
 
@@ -225,14 +246,9 @@ class OverlayPopupManager(private val context: Context) {
             style = Paint.Style.STROKE
             strokeWidth = 1.2f * density
         }
-        private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#1B1E2A")
-            style = Paint.Style.STROKE
-            strokeWidth = 4.8f * density
-        }
         private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 4.8f * density
+            strokeWidth = 4.5f * density
             strokeCap = Paint.Cap.ROUND
         }
         private val limitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -245,6 +261,12 @@ class OverlayPopupManager(private val context: Context) {
             textAlign = Paint.Align.CENTER
             typeface = Typeface.DEFAULT_BOLD
             textSize = sp(14f)
+        }
+        private val unitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#8E95A8")
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            textSize = sp(11f)
         }
         private val badgeFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
@@ -264,9 +286,10 @@ class OverlayPopupManager(private val context: Context) {
         private val badgePath = Path()
 
         private val silverWhite = Color.parseColor("#F5F7FA")
+        private val calmDimRing = Color.parseColor("#2A2F3F")
         private val signalCrimson = Color.parseColor("#FF2D2D")
         private val alertRed = Color.parseColor("#FF3B30")
-        private val zoneAmber = Color.parseColor("#FFB800")
+        private val zoneAmber = Color.parseColor("#FF9F0A")
 
         fun updateState(state: DrivingHudState) {
             currentState = state
@@ -288,40 +311,47 @@ class OverlayPopupManager(private val context: Context) {
             val circleRadius = 27f * density
             val cy = 14f * density + circleRadius
 
-            canvas.drawCircle(cx, cy, circleRadius, trackPaint)
+            val limit = currentState.speedLimitKmh
+            if (limit == null) {
+                // Unknown street limit: show clean live speed inside a calm dim ring without fake limits
+                ringPaint.shader = null
+                ringPaint.color = calmDimRing
+                canvas.drawCircle(cx, cy, circleRadius, ringPaint)
 
-            val endColor = if (currentState.isSpecialZone && !currentState.isOverspeeding) {
-                zoneAmber
-            } else {
-                signalCrimson
+                limitPaint.color = Color.WHITE
+                val speedValText = currentState.currentSpeedKmh.toString()
+                val speedBaseline = cy - (limitPaint.descent() + limitPaint.ascent()) / 2f
+                canvas.drawText(speedValText, cx, speedBaseline, limitPaint)
+
+                val unitY = h - 14f * density
+                canvas.drawText("km/h", cx, unitY, unitPaint)
+                return
             }
-            ringPaint.shader = SweepGradient(
-                cx,
-                cy,
-                intArrayOf(endColor, endColor, silverWhite, silverWhite, endColor),
-                floatArrayOf(0.0f, 0.25f, 0.50f, 0.75f, 1.0f),
-            )
+
+            val inToleranceBuffer = !currentState.isOverspeeding && currentState.currentSpeedKmh > limit
+            val ringColor = when {
+                currentState.isOverspeeding -> signalCrimson
+                currentState.isSpecialZone || inToleranceBuffer -> zoneAmber
+                else -> silverWhite
+            }
+            ringPaint.shader = null
+            ringPaint.color = ringColor
             canvas.drawCircle(cx, cy, circleRadius, ringPaint)
 
             limitPaint.color = when {
                 currentState.isOverspeeding -> alertRed
-                currentState.isSpecialZone -> zoneAmber
+                currentState.isSpecialZone || inToleranceBuffer -> zoneAmber
                 else -> Color.WHITE
             }
-            val limitText = currentState.speedLimitKmh?.toString() ?: "--"
             val limitBaseline = cy - (limitPaint.descent() + limitPaint.ascent()) / 2f
-            canvas.drawText(limitText, cx, limitBaseline, limitPaint)
+            canvas.drawText(limit.toString(), cx, limitBaseline, limitPaint)
 
             if (currentState.isOverspeeding || currentState.isSpecialZone) {
                 val badgeColor = if (currentState.isOverspeeding) alertRed else zoneAmber
                 drawWarningBadge(canvas, cx + circleRadius * 0.72f, cy + circleRadius * 0.72f, badgeColor)
             }
 
-            val speedText = if (currentState.isTracking) {
-                "${currentState.currentSpeedKmh} km/h"
-            } else {
-                "-- km/h"
-            }
+            val speedText = "${currentState.currentSpeedKmh} km/h"
             val speedY = h - 14f * density
             canvas.drawText(speedText, cx, speedY, speedPaint)
         }

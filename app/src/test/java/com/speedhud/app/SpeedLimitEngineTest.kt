@@ -134,7 +134,7 @@ class SpeedLimitEngineTest {
         val nh2 = OsmRoadContext(highwayTag = "trunk", roadType = RoadType.NH, totalLanes = 2, isDivided = false)
         val sh4 = OsmRoadContext(highwayTag = "primary", roadType = RoadType.SH, totalLanes = 4, isDivided = true)
         val sh2 = OsmRoadContext(highwayTag = "primary", roadType = RoadType.SH, totalLanes = 2, isDivided = false)
-        val other = OsmRoadContext(highwayTag = "unclassified", roadType = RoadType.OTHER)
+        val other = OsmRoadContext(highwayTag = "tertiary", roadType = RoadType.OTHER)
         val city = OsmRoadContext(highwayTag = "tertiary", roadType = RoadType.OTHER, isMunicipalLimit = true)
 
         assertEquals(90, engine.resolve(nh6, StateCode.KL, VehicleClass.M2_M3_BUS).limitKmh)
@@ -268,6 +268,40 @@ class SpeedLimitEngineTest {
         // Out of range (10 km/h < 15) ignored -> falls back to matrix (100 km/h)
         val outOfRange = posted110.copy(postedMaxSpeedKmh = 10)
         assertEquals(100, engine.resolve(outOfRange, StateCode.KL, VehicleClass.M1_CAR).limitKmh)
+    }
+
+    @Test
+    fun keralaLocalUnclassifiedAndResidentialRoadsWithoutMaxspeedReturnNull() {
+        val unclassified = OsmRoadContext(
+            roadName = "Panchayat Pocket Road",
+            highwayTag = "unclassified",
+            roadType = RoadType.OTHER,
+            isMunicipalLimit = true,
+        )
+        val residential = OsmRoadContext(
+            roadName = "Lane 4",
+            highwayTag = "residential",
+            roadType = RoadType.OTHER,
+            isResidential = true,
+            isMunicipalLimit = true,
+        )
+        val service = OsmRoadContext(highwayTag = "service", roadType = RoadType.OTHER)
+        val livingStreet = OsmRoadContext(highwayTag = "living_street", roadType = RoadType.OTHER)
+
+        for (road in listOf(unclassified, residential, service, livingStreet)) {
+            val res = engine.resolve(road, StateCode.KL, VehicleClass.M1_CAR)
+            assertNull("Expected null limit for ${road.highwayTag}", res.limitKmh)
+            assertNull(res.alertThresholdKmh)
+            assertEquals(RoadCategory.UNKNOWN, res.roadCategory)
+            assertFalse(engine.isOverspeeding(currentSpeedKmh = 65, alertThresholdKmh = res.alertThresholdKmh))
+        }
+
+        // Explicit maxspeed or school zone still applies on local streets
+        val postedLocal = residential.copy(postedMaxSpeedKmh = 35)
+        assertEquals(35, engine.resolve(postedLocal, StateCode.KL, VehicleClass.M1_CAR).limitKmh)
+
+        val schoolLocal = residential.copy(nearSchool = true)
+        assertEquals(25, engine.resolve(schoolLocal, StateCode.KL, VehicleClass.M1_CAR).limitKmh)
     }
 
     @Test
@@ -461,5 +495,14 @@ class SpeedLimitEngineTest {
         )
         assertTrue(schoolMatch?.nearSchool == true)
         assertEquals(25, engine.resolve(schoolMatch, StateCode.KL, VehicleClass.M1_CAR).limitKmh)
+
+        // ~30 m perpendicular offset from NH 544 (> 22 m strict snap radius) must return null
+        val parallelFarMatch = OverpassRoadLookupRepository.matchSnapshotLocally(
+            snapshot = snapshot,
+            queryLat = 10.2960,
+            queryLon = 76.33728,
+            bearingDegrees = 0f,
+        )
+        assertNull(parallelFarMatch)
     }
 }

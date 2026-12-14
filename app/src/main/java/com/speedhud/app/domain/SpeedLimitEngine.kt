@@ -74,7 +74,10 @@ class SpeedLimitEngine(
             )
         }
 
-        val roadLabel = road.roadName ?: road.roadRef ?: "Current Road"
+        val roadNameRaw = road.roadName?.takeIf {
+            it.isNotBlank() && !it.equals("Unclassified", ignoreCase = true)
+        }
+        val roadLabel = roadNameRaw ?: road.roadRef ?: "Local Street"
 
         // 1. Special zones: school or hospital -> 25 km/h (alertThresholdKmh = 25, isSpecialZone = true)
         if (road.nearSchool || road.nearHospital) {
@@ -136,7 +139,7 @@ class SpeedLimitEngine(
                 isSpecialZone = false,
                 state = state,
                 vehicleClass = vehicleClass,
-                roadCategory = classifyMatrix(road).first,
+                roadCategory = if (isClassifiedRoad(road)) classifyMatrix(road).first else RoadCategory.OTHER_ROAD,
                 roadName = roadLabel,
                 roadRef = road.roadRef,
                 reason = "Posted maxspeed ($capped km/h)",
@@ -145,7 +148,25 @@ class SpeedLimitEngine(
             )
         }
 
-        // 4. isMunicipalLimit == true -> vehicleLimits.cityLimit
+        // Do not guess high limits on unclassified, residential, service, living_street, or track roads
+        // unless covered by a special zone, city override, or explicit OSM maxspeed above.
+        if (!isClassifiedRoad(road)) {
+            return SpeedLimitResult(
+                limitKmh = null,
+                alertThresholdKmh = null,
+                isSpecialZone = false,
+                state = state,
+                vehicleClass = vehicleClass,
+                roadCategory = RoadCategory.UNKNOWN,
+                roadName = roadLabel,
+                roadRef = road.roadRef,
+                reason = "Limit unknown",
+                isPostedOverride = false,
+                isConfirmedGeometry = false,
+            )
+        }
+
+        // 4. isMunicipalLimit == true on classified roads (tertiary and above) -> vehicleLimits.cityLimit
         if (road.isMunicipalLimit) {
             val cityLimit = vehicleLimits.cityLimit
             return SpeedLimitResult(
@@ -163,23 +184,7 @@ class SpeedLimitEngine(
             )
         }
 
-        // 5. Road classification matrix
-        if (road.roadType == RoadType.UNKNOWN && road.highwayTag == null && road.roadRef == null) {
-            return SpeedLimitResult(
-                limitKmh = null,
-                alertThresholdKmh = null,
-                isSpecialZone = false,
-                state = state,
-                vehicleClass = vehicleClass,
-                roadCategory = RoadCategory.UNKNOWN,
-                roadName = roadLabel,
-                roadRef = road.roadRef,
-                reason = "Road class unavailable",
-                isPostedOverride = false,
-                isConfirmedGeometry = false,
-            )
-        }
-
+        // 5. Classified road matrix
         val (category, confirmedGeometry) = classifyMatrix(road)
         val matrixLimit = when (category) {
             RoadCategory.NH_SIX_LANE_DIVIDED -> vehicleLimits.nhSixLaneDivided
@@ -243,6 +248,16 @@ class SpeedLimitEngine(
         return rulesConfig.cityOverrides[key]?.let { key to it }
     }
 
+    private fun isClassifiedRoad(road: OsmRoadContext): Boolean {
+        val highway = road.highwayTag?.lowercase(Locale.US)
+        val refUpper = road.roadRef?.trim()?.uppercase(Locale.US).orEmpty()
+        val hasHighwayRef = refUpper.startsWith("NH") || refUpper.startsWith("SH")
+        if (hasHighwayRef) return true
+        if (highway in LOCAL_UNKNOWN_HIGHWAY_TAGS) return false
+        return highway in CLASSIFIED_HIGHWAY_TAGS ||
+            road.roadType in setOf(RoadType.NH, RoadType.SH, RoadType.MDR)
+    }
+
     /**
      * Road classification matrix:
      * - isNH: roadRef starts with NH OR highwayTag in trunk|motorway (unless ref starts with SH)
@@ -273,6 +288,21 @@ class SpeedLimitEngine(
     }
 
     companion object {
+        private val CLASSIFIED_HIGHWAY_TAGS = setOf(
+            "motorway",
+            "trunk",
+            "primary",
+            "secondary",
+            "tertiary",
+        )
+        private val LOCAL_UNKNOWN_HIGHWAY_TAGS = setOf(
+            "unclassified",
+            "residential",
+            "service",
+            "living_street",
+            "track",
+        )
+
         fun inferStateFromCoordinates(latitude: Double, longitude: Double): StateCode {
             if (latitude > 12.80 || longitude > 77.45) {
                 return StateCode.TN

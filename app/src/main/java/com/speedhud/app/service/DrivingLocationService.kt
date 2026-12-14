@@ -79,6 +79,10 @@ class DrivingLocationService : Service() {
     private var lastLocation: Location? = null
     private var lookupJob: Job? = null
     private var cachedRoadContext: OsmRoadContext? = null
+    private var lastLookupFailed: Boolean = false
+    private var smoothedSpeedFloat: Float? = null
+    private var currentSmoothedSpeedKmh: Int = 0
+    private var isLocationUpdatesActive: Boolean = false
 
     private var lastAlertBeepMs: Long = 0L
     private var lastSpokenLimitKmh: Int? = null
@@ -142,12 +146,29 @@ class DrivingLocationService : Service() {
             return START_NOT_STICKY
         }
 
+        val wasTracking = _hudState.value.isTracking
         parkedTracker.reset()
+        if (!wasTracking) {
+            cachedRoadContext = null
+            lastLocation = null
+            lastLookupFailed = false
+            smoothedSpeedFloat = null
+            currentSmoothedSpeedKmh = 0
+            lastSpokenLimitKmh = null
+            lastSpokenSpecialZone = false
+        }
         startInForeground(buildNotification("Monitoring road speed limit"))
         _hudState.update {
             it.copy(
                 isTracking = true,
                 isParked = false,
+                currentSpeedKmh = if (wasTracking) it.currentSpeedKmh else 0,
+                speedLimitKmh = if (wasTracking) it.speedLimitKmh else null,
+                alertThresholdKmh = if (wasTracking) it.alertThresholdKmh else null,
+                isOverspeeding = if (wasTracking) it.isOverspeeding else false,
+                isSpecialZone = if (wasTracking) it.isSpecialZone else false,
+                roadCategory = if (wasTracking) it.roadCategory else RoadCategory.UNKNOWN,
+                roadName = if (wasTracking) it.roadName else "Acquiring GPS...",
                 statusMessage = "Acquiring GPS signal...",
             )
         }
@@ -172,10 +193,16 @@ class DrivingLocationService : Service() {
         if (activeServiceRef.get() === this) {
             activeServiceRef = WeakReference(null)
         }
+        isLocationUpdatesActive = false
         flushActiveOverspeedEpisode()
         runCatching { overlayPopupManager.hide() }
         runCatching { fusedLocationClient.removeLocationUpdates(locationCallback) }
         lookupJob?.cancel()
+        lookupJob = null
+        cachedRoadContext = null
+        lastLocation = null
+        smoothedSpeedFloat = null
+        currentSmoothedSpeedKmh = 0
         parkedTracker.reset()
         overspeedTracker.reset()
         runCatching {
@@ -185,14 +212,21 @@ class DrivingLocationService : Service() {
         runCatching {
             tts?.stop()
             tts?.shutdown()
+            tts = null
+            ttsReady = false
         }
-        runCatching { toneGenerator?.release() }
+        runCatching {
+            toneGenerator?.release()
+            toneGenerator = null
+        }
         serviceScope.cancel()
         _hudState.update {
             it.copy(
                 isTracking = false,
                 isParked = false,
-                statusMessage = "HUD paused",
+                currentSpeedKmh = 0,
+                isOverspeeding = false,
+                statusMessage = "Ready",
             )
         }
         super.onDestroy()
@@ -238,6 +272,7 @@ class DrivingLocationService : Service() {
     }
 
     private fun startLocationUpdates() {
+        if (isLocationUpdatesActive) return
         val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, GPS_INTERVAL_MS)
             .setMinUpdateIntervalMillis(1000L)
             .setWaitForAccurateLocation(false)
@@ -249,7 +284,9 @@ class DrivingLocationService : Service() {
                 locationCallback,
                 Looper.getMainLooper(),
             )
+            isLocationUpdatesActive = true
         }.onFailure { err ->
+            isLocationUpdatesActive = false
             _hudState.update {
                 it.copy(
                     isTracking = false,
@@ -265,8 +302,15 @@ class DrivingLocationService : Service() {
         nowMs: Long = System.currentTimeMillis(),
         fastSim: Boolean = false,
     ) {
+        if (!_hudState.value.isTracking) return
+
+        // Reject noisy GPS fixes (> 25 m accuracy) so parallel highways 30 m away don't snap falsely
+        if (location.hasAccuracy() && location.accuracy > MAX_GPS_ACCURACY_METERS) {
+            return
+        }
+
         lastLocation = location
-        val speedKmh = extractSpeedKmh(location)
+        val speedKmh = extractAndSmoothSpeedKmh(location)
         val justResumedFromPark = parkedTracker.update(
             speedKmh = speedKmh,
             latitude = location.latitude,
@@ -274,7 +318,7 @@ class DrivingLocationService : Service() {
             nowMs = nowMs,
         )
 
-        recomputeHudState(location, cachedRoadContext, null)
+        recomputeHudState(location, cachedRoadContext, if (lastLookupFailed) "Network unavailable" else null, lastLookupFailed)
         syncOverlayPopup()
 
         // Pause road lookups while parked to save battery
@@ -288,25 +332,44 @@ class DrivingLocationService : Service() {
                 lookupJob?.cancel()
             }
             lookupJob = serviceScope.launch {
-                val bearing = if (location.hasBearing()) location.bearing else null
-                var roadContext = if (fastSim && isDebugBuild()) {
-                    virtualRouteFallback(location.latitude, location.longitude, bearing)
+                val bearing = if (speedKmh >= BEARING_MIN_SPEED_KMH && location.hasBearing()) {
+                    location.bearing
                 } else {
-                    roadRepo.lookupRoad(
-                        latitude = location.latitude,
-                        longitude = location.longitude,
-                        bearingDegrees = bearing,
-                    )
+                    null
                 }
-                if (roadContext == null && isDebugBuild() && location.provider == VIRTUAL_PROVIDER) {
-                    roadContext = virtualRouteFallback(location.latitude, location.longitude, bearing)
+                val lookupResult = runCatching {
+                    var roadContext = if (fastSim && isDebugBuild()) {
+                        virtualRouteFallback(location.latitude, location.longitude, bearing)
+                    } else {
+                        roadRepo.lookupRoad(
+                            latitude = location.latitude,
+                            longitude = location.longitude,
+                            bearingDegrees = bearing,
+                        )
+                    }
+                    if (roadContext == null && isDebugBuild() && location.provider == VIRTUAL_PROVIDER) {
+                        roadContext = virtualRouteFallback(location.latitude, location.longitude, bearing)
+                    }
+                    roadContext
                 }
-                if (roadContext != null) {
+
+                if (!_hudState.value.isTracking) return@launch
+
+                lookupResult.onSuccess { roadContext ->
+                    lastLookupFailed = false
                     cachedRoadContext = roadContext
-                    recomputeHudState(lastLocation, roadContext, null)
+                    recomputeHudState(lastLocation, roadContext, null, retainPreviousLimitOnError = false)
+                    syncOverlayPopup()
+                }.onFailure { err ->
+                    lastLookupFailed = true
+                    recomputeHudState(
+                        location = lastLocation,
+                        roadInfo = cachedRoadContext,
+                        lookupError = err.message ?: "Lookup error",
+                        retainPreviousLimitOnError = true,
+                    )
                     syncOverlayPopup()
                 }
-                // If roadContext == null, silently retain previous cachedRoadContext & limit
             }
         }
     }
@@ -315,8 +378,9 @@ class DrivingLocationService : Service() {
         location: Location?,
         roadInfo: OsmRoadContext?,
         lookupError: String?,
+        retainPreviousLimitOnError: Boolean = lastLookupFailed,
     ) {
-        val speedKmh = location?.let(::extractSpeedKmh) ?: 0
+        val speedKmh = if (location != null && _hudState.value.isTracking) currentSmoothedSpeedKmh else 0
 
         val lat = location?.latitude ?: 10.0
         val lon = location?.longitude ?: 76.3
@@ -342,20 +406,42 @@ class DrivingLocationService : Service() {
         )
 
         val isParked = parkedTracker.isParked
-        val effectiveLimit = resolution.limitKmh ?: _hudState.value.speedLimitKmh
-        val effectiveThreshold = resolution.alertThresholdKmh ?: _hudState.value.alertThresholdKmh
+        val prevState = _hudState.value
+        val effectiveLimit = if (retainPreviousLimitOnError) {
+            resolution.limitKmh ?: prevState.speedLimitKmh
+        } else {
+            resolution.limitKmh
+        }
+        val effectiveThreshold = if (retainPreviousLimitOnError) {
+            resolution.alertThresholdKmh ?: prevState.alertThresholdKmh
+        } else {
+            resolution.alertThresholdKmh
+        }
+        val effectiveSpecialZone = if (resolution.limitKmh != null) {
+            resolution.isSpecialZone
+        } else if (retainPreviousLimitOnError && prevState.speedLimitKmh != null) {
+            prevState.isSpecialZone
+        } else {
+            false
+        }
+
         val overspeeding = !isParked && engine.isOverspeeding(
             currentSpeedKmh = speedKmh,
             alertThresholdKmh = effectiveThreshold,
         )
 
-        if (!isParked && resolution.limitKmh != null &&
-            (resolution.limitKmh != lastSpokenLimitKmh || resolution.isSpecialZone != lastSpokenSpecialZone)
-        ) {
-            lastSpokenLimitKmh = resolution.limitKmh
-            lastSpokenSpecialZone = resolution.isSpecialZone
-            if (currentPrefs.voiceAlerts) {
-                speakLimitChange(resolution.limitKmh, resolution.isSpecialZone, resolution.roadCategory)
+        if (!isParked) {
+            if (resolution.limitKmh != null) {
+                if (resolution.limitKmh != lastSpokenLimitKmh || resolution.isSpecialZone != lastSpokenSpecialZone) {
+                    lastSpokenLimitKmh = resolution.limitKmh
+                    lastSpokenSpecialZone = resolution.isSpecialZone
+                    if (currentPrefs.voiceAlerts) {
+                        speakLimitChange(resolution.limitKmh, resolution.isSpecialZone, resolution.roadCategory)
+                    }
+                }
+            } else if (!retainPreviousLimitOnError) {
+                lastSpokenLimitKmh = null
+                lastSpokenSpecialZone = false
             }
         }
 
@@ -365,11 +451,12 @@ class DrivingLocationService : Service() {
 
         val roadLabelForLog = when {
             roadInfo != null -> resolution.roadRef?.takeIf { it.isNotBlank() } ?: resolution.roadName
-            _hudState.value.speedLimitKmh != null -> _hudState.value.roadRef?.takeIf { it.isNotBlank() } ?: _hudState.value.roadName
+            retainPreviousLimitOnError && prevState.speedLimitKmh != null ->
+                prevState.roadRef?.takeIf { it.isNotBlank() } ?: prevState.roadName
             else -> resolution.roadName
         }
 
-        if (location != null && _hudState.value.isTracking) {
+        if (location != null && prevState.isTracking) {
             val eventToRecord = overspeedTracker.onSample(
                 isOverspeeding = !isParked && overspeeding,
                 speedKmh = speedKmh,
@@ -388,33 +475,40 @@ class DrivingLocationService : Service() {
 
         val status = when {
             isParked -> "Parked"
-            location == null && !_hudState.value.isTracking -> "Ready to start HUD"
+            location == null && !prevState.isTracking -> "Ready"
             location == null -> "Acquiring GPS signal..."
-            resolution.limitKmh == null -> resolution.reason
             else -> resolution.reason
         }
 
         _hudState.update { prev ->
-            // Upgrade 1: Never clear an already-resolved limit to null while driving
-            val keptLimit = resolution.limitKmh ?: prev.speedLimitKmh
-            val keptThreshold = resolution.alertThresholdKmh ?: prev.alertThresholdKmh
-            val keptSpecialZone = if (resolution.limitKmh != null) resolution.isSpecialZone else prev.isSpecialZone
             val keptRoadName = when {
                 roadInfo != null -> resolution.roadName
-                prev.speedLimitKmh != null -> prev.roadName
-                location == null -> "Waiting for GPS..."
-                else -> resolution.roadName
+                retainPreviousLimitOnError && prev.speedLimitKmh != null -> prev.roadName
+                location == null -> "Local Street"
+                else -> "Local Street"
             }
-            val keptRoadRef = if (roadInfo != null) resolution.roadRef else prev.roadRef
-            val keptRoadCategory = if (roadInfo != null) resolution.roadCategory else prev.roadCategory
+            val keptRoadRef = if (roadInfo != null) {
+                resolution.roadRef
+            } else if (retainPreviousLimitOnError) {
+                prev.roadRef
+            } else {
+                null
+            }
+            val keptRoadCategory = if (roadInfo != null) {
+                resolution.roadCategory
+            } else if (retainPreviousLimitOnError) {
+                prev.roadCategory
+            } else {
+                RoadCategory.UNKNOWN
+            }
 
             prev.copy(
                 isParked = isParked,
                 currentSpeedKmh = speedKmh,
-                speedLimitKmh = keptLimit,
-                alertThresholdKmh = keptThreshold,
-                isSpecialZone = keptSpecialZone,
-                isOverspeeding = !isParked && engine.isOverspeeding(speedKmh, keptThreshold),
+                speedLimitKmh = effectiveLimit,
+                alertThresholdKmh = effectiveThreshold,
+                isSpecialZone = effectiveSpecialZone,
+                isOverspeeding = overspeeding,
                 roadName = keptRoadName,
                 roadRef = keptRoadRef,
                 roadCategory = keptRoadCategory,
@@ -441,17 +535,32 @@ class DrivingLocationService : Service() {
             !state.isParked &&
             state.popupEnabled
 
-        if (shouldShowPopup) {
-            overlayPopupManager.showOrUpdate(state)
-        } else {
-            overlayPopupManager.hide()
+        runCatching {
+            if (shouldShowPopup) {
+                overlayPopupManager.showOrUpdate(state)
+            } else {
+                overlayPopupManager.hide()
+            }
         }
     }
 
-    private fun extractSpeedKmh(location: Location): Int {
-        if (!location.hasSpeed()) return 0
-        val raw = (location.speed * 3.6f).roundToInt().coerceAtLeast(0)
-        return if (raw < 2) 0 else raw
+    private fun extractAndSmoothSpeedKmh(location: Location): Int {
+        if (!location.hasSpeed()) {
+            smoothedSpeedFloat = 0f
+            currentSmoothedSpeedKmh = 0
+            return 0
+        }
+        val raw = (location.speed * 3.6f).coerceAtLeast(0f)
+        val smoothed = if (raw < 2f) {
+            0f
+        } else {
+            val prev = smoothedSpeedFloat ?: raw
+            SPEED_SMOOTH_RAW_WEIGHT * raw + SPEED_SMOOTH_PREV_WEIGHT * prev
+        }
+        smoothedSpeedFloat = smoothed
+        val rounded = smoothed.roundToInt()
+        currentSmoothedSpeedKmh = if (rounded < 2) 0 else rounded
+        return currentSmoothedSpeedKmh
     }
 
     private fun speakLimitChange(
@@ -665,12 +774,27 @@ class DrivingLocationService : Service() {
         flushActiveOverspeedEpisode()
         runCatching { overlayPopupManager.hide() }
         runCatching { fusedLocationClient.removeLocationUpdates(locationCallback) }
+        isLocationUpdatesActive = false
         lookupJob?.cancel()
+        lookupJob = null
+        cachedRoadContext = null
+        lastLocation = null
+        lastLookupFailed = false
+        smoothedSpeedFloat = null
+        currentSmoothedSpeedKmh = 0
+        lastSpokenLimitKmh = null
+        lastSpokenSpecialZone = false
         _hudState.update {
             it.copy(
                 isTracking = false,
                 isParked = false,
-                statusMessage = "HUD paused",
+                currentSpeedKmh = 0,
+                speedLimitKmh = null,
+                alertThresholdKmh = null,
+                isSpecialZone = false,
+                isOverspeeding = false,
+                roadCategory = RoadCategory.UNKNOWN,
+                statusMessage = "Ready",
             )
         }
     }
@@ -744,6 +868,10 @@ class DrivingLocationService : Service() {
         private const val NOTIFICATION_ID = 1001
         private const val GPS_INTERVAL_MS = 2_000L
         private const val ALERT_BEEP_COOLDOWN_MS = 10_000L
+        private const val MAX_GPS_ACCURACY_METERS = 25f
+        private const val BEARING_MIN_SPEED_KMH = 8
+        private const val SPEED_SMOOTH_RAW_WEIGHT = 0.65f
+        private const val SPEED_SMOOTH_PREV_WEIGHT = 0.35f
         private const val VIRTUAL_PROVIDER = "virtual_route"
         private const val ROAD_CACHE_FILE = "road_cache.json"
 

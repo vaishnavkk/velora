@@ -16,10 +16,12 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -87,7 +89,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -109,7 +110,6 @@ import androidx.compose.ui.unit.sp
 import com.speedhud.app.data.model.DrivingHudState
 import com.speedhud.app.data.model.OverspeedEvent
 import com.speedhud.app.data.model.RoadCategory
-import com.speedhud.app.data.model.StateCode
 import com.speedhud.app.data.model.VehicleClass
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
@@ -120,7 +120,8 @@ private val PureBlack = Color(0xFF000000)
 private val ObsidianSurface = Color(0xFF12141C)
 private val ObsidianInner = Color(0xFF0E1017)
 private val SegmentedTrack = Color(0xFF1A1D28)
-private val ObsidianTrack = Color(0xFF1B1E2A)
+private val IdleRingGray = Color(0xFF222634)
+private val CalmRingGray = Color(0xFF2A2F3F)
 private val ObsidianBorder = Color(0xFF262A38)
 private val StatePillBg = Color(0xFF1F2433)
 
@@ -129,7 +130,8 @@ private val SignalCrimson = Color(0xFFFF2D2D)
 private val AlertRed = Color(0xFFFF3B30)
 private val StopCrimson = Color(0xFFE11D2E)
 private val StartEmerald = Color(0xFF22C55E)
-private val ZoneAmber = Color(0xFFFFB800)
+private val AmberAlert = Color(0xFFFF9F0A)
+private val NeutralDotGray = Color(0xFF6B7280)
 private val MutedSlate = Color(0xFF8E95A8)
 private val WordmarkGray = Color(0xFF4A5060)
 private val ParkedDimGray = Color(0xFF3E4352)
@@ -153,6 +155,19 @@ fun HudScreen(
     var controlsVisible by remember { mutableStateOf(true) }
     var interactionTick by remember { mutableIntStateOf(0) }
     var showLogSheet by remember { mutableStateOf(false) }
+
+    val clockFormatter = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    var clockText by remember { mutableStateOf(clockFormatter.format(Date())) }
+    LaunchedEffect(state.isTracking) {
+        if (!state.isTracking) {
+            while (true) {
+                clockText = clockFormatter.format(Date())
+                delay(1_000L)
+            }
+        }
+    }
+
+    val showSecondarySpeedReadout = state.isTracking && state.speedLimitKmh != null
 
     // Smooth mirror mode horizontal flip animation
     val mirrorScaleX by animateFloatAsState(
@@ -258,33 +273,40 @@ fun HudScreen(
                     ) {
                         VeloraSpeedGauge(
                             state = state,
+                            clockText = clockText,
                             gaugeSize = ringSize,
                             limitFontSize = 76.sp,
+                            heroSpeedFontSize = 72.sp,
+                            clockFontSize = 56.sp,
                         )
 
                         Spacer(modifier = Modifier.width(36.dp))
 
                         Column(
-                            modifier = Modifier.weight(1f, fill = false),
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .animateContentSize(),
                             horizontalAlignment = Alignment.Start,
                             verticalArrangement = Arrangement.Center,
                         ) {
-                            LiveSpeedReadout(
-                                isTracking = state.isTracking,
-                                currentSpeedKmh = state.currentSpeedKmh,
-                                speedFontSize = 46.sp,
-                                alignCenter = false,
-                            )
-
-                            Spacer(modifier = Modifier.height(14.dp))
+                            AnimatedVisibility(
+                                visible = showSecondarySpeedReadout,
+                                enter = expandVertically(tween(220)) + fadeIn(tween(220)),
+                                exit = shrinkVertically(tween(180)) + fadeOut(tween(180)),
+                            ) {
+                                Column {
+                                    LiveSpeedReadout(
+                                        currentSpeedKmh = state.currentSpeedKmh,
+                                        speedFontSize = 46.sp,
+                                        alignCenter = false,
+                                    )
+                                    Spacer(modifier = Modifier.height(14.dp))
+                                }
+                            }
 
                             FlowingRoadContextTile(
-                                stateCode = state.activeState,
-                                roadName = resolveRoadHeadline(state),
-                                isTracking = state.isTracking,
-                                isOverspeeding = state.isOverspeeding,
-                                isSpecialZone = state.isSpecialZone,
-                                statusMessage = state.statusMessage,
+                                state = state,
+                                logCount = overspeedEvents.size,
                             )
                         }
                     }
@@ -293,33 +315,39 @@ fun HudScreen(
                         modifier = Modifier
                             .align(Alignment.Center)
                             .offset { burnInOffset }
-                            .padding(horizontal = 20.dp),
+                            .padding(horizontal = 20.dp)
+                            .animateContentSize(),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         VeloraSpeedGauge(
                             state = state,
+                            clockText = clockText,
                             gaugeSize = 252.dp,
                             limitFontSize = 94.sp,
+                            heroSpeedFontSize = 92.sp,
+                            clockFontSize = 72.sp,
                         )
 
-                        Spacer(modifier = Modifier.height(22.dp))
+                        AnimatedVisibility(
+                            visible = showSecondarySpeedReadout,
+                            enter = expandVertically(tween(220)) + fadeIn(tween(220)),
+                            exit = shrinkVertically(tween(180)) + fadeOut(tween(180)),
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Spacer(modifier = Modifier.height(22.dp))
+                                LiveSpeedReadout(
+                                    currentSpeedKmh = state.currentSpeedKmh,
+                                    speedFontSize = 46.sp,
+                                    alignCenter = true,
+                                )
+                            }
+                        }
 
-                        LiveSpeedReadout(
-                            isTracking = state.isTracking,
-                            currentSpeedKmh = state.currentSpeedKmh,
-                            speedFontSize = 46.sp,
-                            alignCenter = true,
-                        )
-
-                        Spacer(modifier = Modifier.height(16.dp))
+                        Spacer(modifier = Modifier.height(if (showSecondarySpeedReadout) 16.dp else 24.dp))
 
                         FlowingRoadContextTile(
-                            stateCode = state.activeState,
-                            roadName = resolveRoadHeadline(state),
-                            isTracking = state.isTracking,
-                            isOverspeeding = state.isOverspeeding,
-                            isSpecialZone = state.isSpecialZone,
-                            statusMessage = state.statusMessage,
+                            state = state,
+                            logCount = overspeedEvents.size,
                         )
                     }
                 }
@@ -496,52 +524,72 @@ private fun OverspeedLogSheetContent(
     }
 }
 
+private enum class GaugeDisplayMode {
+    IDLE_CLOCK,
+    HERO_SPEEDOMETER,
+    KNOWN_LIMIT,
+}
+
+private fun isInToleranceBuffer(state: DrivingHudState): Boolean {
+    val limit = state.speedLimitKmh ?: return false
+    return state.isTracking && !state.isOverspeeding && state.currentSpeedKmh > limit
+}
+
 @Composable
 private fun VeloraSpeedGauge(
     state: DrivingHudState,
+    clockText: String,
     gaugeSize: Dp,
     limitFontSize: TextUnit,
+    heroSpeedFontSize: TextUnit,
+    clockFontSize: TextUnit,
 ) {
     val limit = state.speedLimitKmh
-    val targetProgress = when {
-        state.isOverspeeding -> 1f
-        !state.isTracking -> 0.72f
-        limit != null && limit > 0 -> (state.currentSpeedKmh.toFloat() / limit.toFloat()).coerceIn(0.18f, 1f)
-        else -> 0.35f
+    val displayMode = when {
+        !state.isTracking -> GaugeDisplayMode.IDLE_CLOCK
+        limit == null -> GaugeDisplayMode.HERO_SPEEDOMETER
+        else -> GaugeDisplayMode.KNOWN_LIMIT
     }
+    val inBuffer = isInToleranceBuffer(state)
 
-    val animatedProgress by animateFloatAsState(
-        targetValue = targetProgress,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessLow,
-        ),
-        label = "gaugeProgress",
+    val ringStrokeDp by animateDpAsState(
+        targetValue = when (displayMode) {
+            GaugeDisplayMode.IDLE_CLOCK -> 10.dp
+            GaugeDisplayMode.HERO_SPEEDOMETER -> 12.dp
+            GaugeDisplayMode.KNOWN_LIMIT -> 13.dp
+        },
+        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+        label = "ringStrokeWidth",
     )
 
-    val accentEndColor by animateColorAsState(
-        targetValue = when {
-            state.isSpecialZone && !state.isOverspeeding -> ZoneAmber
-            else -> SignalCrimson
+    val ringColor by animateColorAsState(
+        targetValue = when (displayMode) {
+            GaugeDisplayMode.IDLE_CLOCK -> IdleRingGray
+            GaugeDisplayMode.HERO_SPEEDOMETER -> CalmRingGray
+            GaugeDisplayMode.KNOWN_LIMIT -> when {
+                state.isOverspeeding -> SignalCrimson
+                state.isSpecialZone || inBuffer -> AmberAlert
+                else -> SilverWhite
+            }
         },
-        animationSpec = tween(300),
-        label = "gaugeAccent",
+        animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
+        label = "gaugeRingColor",
     )
 
     val limitNumberColor by animateColorAsState(
         targetValue = when {
-            state.isOverspeeding -> AlertRed
-            state.isSpecialZone -> ZoneAmber
+            state.isOverspeeding -> SignalCrimson
+            state.isSpecialZone || inBuffer -> AmberAlert
             else -> SilverWhite
         },
-        animationSpec = tween(250),
+        animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
         label = "limitNumberColor",
     )
 
     val infiniteTransition = rememberInfiniteTransition(label = "overspeedPulse")
     val pulseScale by infiniteTransition.animateFloat(
         initialValue = 1.0f,
-        targetValue = if (state.isOverspeeding) 1.12f else 1.0f,
+        targetValue = if (state.isOverspeeding && displayMode == GaugeDisplayMode.KNOWN_LIMIT) 1.12f else 1.0f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 550, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
@@ -554,78 +602,115 @@ private fun VeloraSpeedGauge(
         modifier = Modifier.size(gaugeSize),
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val strokePx = 14.dp.toPx()
-            val inset = strokePx / 2f + 2.dp.toPx()
-            val arcSize = Size(size.width - inset * 2, size.height - inset * 2)
-            val topLeft = Offset(inset, inset)
+            val strokePx = ringStrokeDp.toPx()
+            val radius = (size.minDimension / 2f) - strokePx / 2f - 2.dp.toPx()
+            val center = Offset(size.width / 2f, size.height / 2f)
 
-            drawArc(
-                color = ObsidianTrack,
-                startAngle = 0f,
-                sweepAngle = 360f,
-                useCenter = false,
-                topLeft = topLeft,
-                size = arcSize,
+            drawCircle(
+                color = ringColor,
+                radius = radius,
+                center = center,
                 style = Stroke(width = strokePx),
             )
 
-            val innerInset = inset + strokePx * 0.82f
-            val innerSize = Size(size.width - innerInset * 2, size.height - innerInset * 2)
-            drawArc(
-                color = ObsidianInner,
-                startAngle = 0f,
-                sweepAngle = 360f,
-                useCenter = false,
-                topLeft = Offset(innerInset, innerInset),
-                size = innerSize,
-                style = Stroke(width = 2.dp.toPx()),
-            )
-
-            val sweepBrush = Brush.sweepGradient(
-                0.00f to accentEndColor,
-                0.24f to accentEndColor,
-                0.48f to SilverWhite,
-                0.74f to SilverWhite,
-                0.92f to accentEndColor,
-                1.00f to accentEndColor,
-                center = Offset(size.width / 2f, size.height / 2f),
-            )
-
-            drawArc(
-                brush = sweepBrush,
-                startAngle = 135f,
-                sweepAngle = 360f * animatedProgress,
-                useCenter = false,
-                topLeft = topLeft,
-                size = arcSize,
-                style = Stroke(width = strokePx, cap = StrokeCap.Round),
-            )
+            val innerRadius = radius - strokePx * 0.85f
+            if (innerRadius > 0f) {
+                drawCircle(
+                    color = ObsidianInner,
+                    radius = innerRadius,
+                    center = center,
+                    style = Stroke(width = 1.5.dp.toPx()),
+                )
+            }
         }
 
         AnimatedContent(
-            targetState = limit?.toString() ?: "--",
+            targetState = displayMode,
             transitionSpec = {
-                (slideInVertically(tween(280, easing = FastOutSlowInEasing)) { it / 3 } + fadeIn(tween(280)))
-                    .togetherWith(
-                        slideOutVertically(tween(240, easing = FastOutSlowInEasing)) { -it / 3 } + fadeOut(tween(200)),
-                    )
+                fadeIn(tween(240, easing = FastOutSlowInEasing))
+                    .togetherWith(fadeOut(tween(240, easing = FastOutSlowInEasing)))
             },
-            label = "limitDigitTransition",
-        ) { targetText ->
-            Text(
-                text = targetText,
-                style = TextStyle(
-                    fontSize = limitFontSize,
-                    fontWeight = FontWeight.Bold,
-                    color = limitNumberColor,
-                    fontFeatureSettings = "tnum",
-                    textAlign = TextAlign.Center,
-                ),
-            )
+            label = "gaugeModeTransition",
+        ) { mode ->
+            when (mode) {
+                GaugeDisplayMode.IDLE_CLOCK -> {
+                    Text(
+                        text = clockText,
+                        style = TextStyle(
+                            fontSize = clockFontSize,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            fontFeatureSettings = "tnum",
+                            textAlign = TextAlign.Center,
+                        ),
+                    )
+                }
+
+                GaugeDisplayMode.HERO_SPEEDOMETER -> {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        AnimatedContent(
+                            targetState = state.currentSpeedKmh,
+                            transitionSpec = {
+                                val up = targetState >= initialState
+                                (slideInVertically(tween(180, easing = FastOutSlowInEasing)) { if (up) it / 4 else -it / 4 } + fadeIn(tween(160)))
+                                    .togetherWith(
+                                        slideOutVertically(tween(140, easing = FastOutSlowInEasing)) { if (up) -it / 4 else it / 4 } + fadeOut(tween(120)),
+                                    )
+                            },
+                            label = "heroSpeedRolling",
+                        ) { spd ->
+                            Text(
+                                text = spd.toString(),
+                                style = TextStyle(
+                                    fontSize = heroSpeedFontSize,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    fontFeatureSettings = "tnum",
+                                    textAlign = TextAlign.Center,
+                                ),
+                            )
+                        }
+                        Text(
+                            text = "km/h",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MutedSlate,
+                        )
+                    }
+                }
+
+                GaugeDisplayMode.KNOWN_LIMIT -> {
+                    AnimatedContent(
+                        targetState = limit ?: 0,
+                        transitionSpec = {
+                            (slideInVertically(tween(280, easing = FastOutSlowInEasing)) { it / 3 } + fadeIn(tween(280)))
+                                .togetherWith(
+                                    slideOutVertically(tween(240, easing = FastOutSlowInEasing)) { -it / 3 } + fadeOut(tween(200)),
+                                )
+                        },
+                        label = "limitDigitTransition",
+                    ) { targetLimit ->
+                        Text(
+                            text = targetLimit.toString(),
+                            style = TextStyle(
+                                fontSize = limitFontSize,
+                                fontWeight = FontWeight.Bold,
+                                color = limitNumberColor,
+                                fontFeatureSettings = "tnum",
+                                textAlign = TextAlign.Center,
+                            ),
+                        )
+                    }
+                }
+            }
         }
 
         AnimatedVisibility(
-            visible = state.isOverspeeding || state.isSpecialZone,
+            visible = displayMode == GaugeDisplayMode.KNOWN_LIMIT &&
+                (state.isOverspeeding || state.isSpecialZone),
             enter = scaleIn(
                 animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
             ) + fadeIn(tween(200)),
@@ -640,7 +725,7 @@ private fun VeloraSpeedGauge(
                 },
         ) {
             WarningTriangleBadge(
-                color = if (state.isOverspeeding) AlertRed else ZoneAmber,
+                color = if (state.isOverspeeding) SignalCrimson else AmberAlert,
                 modifier = Modifier.size(44.dp),
             )
         }
@@ -684,7 +769,6 @@ private fun WarningTriangleBadge(
 
 @Composable
 private fun LiveSpeedReadout(
-    isTracking: Boolean,
     currentSpeedKmh: Int,
     speedFontSize: TextUnit,
     alignCenter: Boolean,
@@ -693,15 +777,27 @@ private fun LiveSpeedReadout(
         verticalAlignment = Alignment.Bottom,
         horizontalArrangement = if (alignCenter) Arrangement.Center else Arrangement.Start,
     ) {
-        Text(
-            text = if (isTracking) currentSpeedKmh.toString() else "--",
-            style = TextStyle(
-                fontSize = speedFontSize,
-                fontWeight = FontWeight.Bold,
-                color = Color.White,
-                fontFeatureSettings = "tnum",
-            ),
-        )
+        AnimatedContent(
+            targetState = currentSpeedKmh,
+            transitionSpec = {
+                val up = targetState >= initialState
+                (slideInVertically(tween(160, easing = FastOutSlowInEasing)) { if (up) it / 4 else -it / 4 } + fadeIn(tween(140)))
+                    .togetherWith(
+                        slideOutVertically(tween(130, easing = FastOutSlowInEasing)) { if (up) -it / 4 else it / 4 } + fadeOut(tween(110)),
+                    )
+            },
+            label = "liveSpeedRolling",
+        ) { spd ->
+            Text(
+                text = spd.toString(),
+                style = TextStyle(
+                    fontSize = speedFontSize,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    fontFeatureSettings = "tnum",
+                ),
+            )
+        }
         Spacer(modifier = Modifier.width(6.dp))
         Text(
             text = "km/h",
@@ -713,23 +809,26 @@ private fun LiveSpeedReadout(
     }
 }
 
-private enum class RoadStatusTone { NORMAL, SPECIAL, OVERSPEED }
+private enum class RoadStatusTone { IDLE, UNKNOWN_LIMIT, NORMAL, BUFFER_OR_ZONE, OVERSPEED }
 
 @Composable
 private fun FlowingRoadContextTile(
-    stateCode: StateCode,
-    roadName: String,
-    isTracking: Boolean,
-    isOverspeeding: Boolean,
-    isSpecialZone: Boolean,
-    statusMessage: String,
+    state: DrivingHudState,
+    logCount: Int,
 ) {
+    val inBuffer = isInToleranceBuffer(state)
     val tone = when {
-        isOverspeeding -> RoadStatusTone.OVERSPEED
-        isSpecialZone -> RoadStatusTone.SPECIAL
+        !state.isTracking -> RoadStatusTone.IDLE
+        state.speedLimitKmh == null -> RoadStatusTone.UNKNOWN_LIMIT
+        state.isOverspeeding -> RoadStatusTone.OVERSPEED
+        state.isSpecialZone || inBuffer -> RoadStatusTone.BUFFER_OR_ZONE
         else -> RoadStatusTone.NORMAL
     }
-    val displayLabel = if (isTracking) roadName else statusMessage
+    val displayLabel = when {
+        !state.isTracking -> "Ready · $logCount alerts (3d)"
+        state.speedLimitKmh == null -> "${resolveUnknownStreetName(state)} · Limit Unknown"
+        else -> resolveRoadHeadline(state)
+    }
 
     Surface(
         color = ObsidianSurface,
@@ -743,19 +842,21 @@ private fun FlowingRoadContextTile(
         ),
     ) {
         AnimatedContent(
-            targetState = Triple(stateCode, displayLabel, tone),
+            targetState = Triple(state.activeState, displayLabel, tone),
             transitionSpec = {
-                (slideInHorizontally(tween(320, easing = FastOutSlowInEasing)) { it / 2 } + fadeIn(tween(320)))
+                (slideInHorizontally(tween(300, easing = FastOutSlowInEasing)) { it / 2 } + fadeIn(tween(300)))
                     .togetherWith(
-                        slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { -it / 2 } + fadeOut(tween(220)),
+                        slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { -it / 2 } + fadeOut(tween(200)),
                     )
             },
             label = "roadTileTransition",
         ) { (code, label, statusTone) ->
             val dotColor by animateColorAsState(
                 targetValue = when (statusTone) {
-                    RoadStatusTone.OVERSPEED -> AlertRed
-                    RoadStatusTone.SPECIAL -> ZoneAmber
+                    RoadStatusTone.IDLE -> NeutralDotGray
+                    RoadStatusTone.UNKNOWN_LIMIT -> NeutralDotGray
+                    RoadStatusTone.OVERSPEED -> SignalCrimson
+                    RoadStatusTone.BUFFER_OR_ZONE -> AmberAlert
                     RoadStatusTone.NORMAL -> StartEmerald
                 },
                 animationSpec = tween(240),
@@ -802,6 +903,18 @@ private fun FlowingRoadContextTile(
             }
         }
     }
+}
+
+private fun resolveUnknownStreetName(state: DrivingHudState): String {
+    val ref = state.roadRef?.takeIf { it.isNotBlank() }
+    val name = state.roadName.takeIf {
+        it.isNotBlank() &&
+            !it.equals("Waiting for GPS...", ignoreCase = true) &&
+            !it.equals("Acquiring GPS...", ignoreCase = true) &&
+            !it.equals("Unclassified", ignoreCase = true) &&
+            !it.equals("Unknown Road", ignoreCase = true)
+    }
+    return ref ?: name ?: "Local Street"
 }
 
 private fun resolveRoadHeadline(state: DrivingHudState): String {
@@ -1006,8 +1119,8 @@ private fun SlidingVehicleSelector(
             val indicatorOffset by animateDpAsState(
                 targetValue = segmentWidth * selectedIndex,
                 animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow,
+                    dampingRatio = 0.85f,
+                    stiffness = 700f,
                 ),
                 label = "vehicleIndicatorOffset",
             )
@@ -1026,7 +1139,7 @@ private fun SlidingVehicleSelector(
                     val isSelected = vc == selectedVehicle
                     val contentColor by animateColorAsState(
                         targetValue = if (isSelected) Color(0xFF0C0D12) else MutedSlate,
-                        animationSpec = tween(220),
+                        animationSpec = tween(140),
                         label = "vehicleLabelColor",
                     )
 
