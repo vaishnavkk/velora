@@ -6,8 +6,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
@@ -91,6 +93,7 @@ class DrivingLocationService : Service() {
     private var tts: TextToSpeech? = null
     private var ttsReady: Boolean = false
     private var toneGenerator: ToneGenerator? = null
+    private var debugSimReceiver: BroadcastReceiver? = null
 
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
@@ -118,6 +121,41 @@ class DrivingLocationService : Service() {
         initAudioAndTts()
         createNotificationChannel()
         observePreferences()
+        observeHudStateForPopup()
+        registerDebugSimReceiverIfDebug()
+    }
+
+    private fun observeHudStateForPopup() {
+        serviceScope.launch(Dispatchers.Main.immediate) {
+            hudState.collect { state ->
+                if (!isAppInForeground && state.isTracking && !state.isParked &&
+                    currentPrefs.popupEnabled && Settings.canDrawOverlays(this@DrivingLocationService)
+                ) {
+                    Log.d("VeloraPopup", "bg update: speed=${state.currentSpeedKmh}, limit=${state.speedLimitKmh}")
+                    overlayPopupManager.showOrUpdate(state)
+                } else {
+                    overlayPopupManager.hide()
+                }
+            }
+        }
+    }
+
+    private fun registerDebugSimReceiverIfDebug() {
+        if (!isDebugBuild() || debugSimReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action == ACTION_SIMULATE_FIX) {
+                    handleSimulatedFixIntent(intent)
+                }
+            }
+        }
+        debugSimReceiver = receiver
+        ContextCompat.registerReceiver(
+            this,
+            receiver,
+            IntentFilter(ACTION_SIMULATE_FIX),
+            ContextCompat.RECEIVER_EXPORTED,
+        )
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -198,6 +236,10 @@ class DrivingLocationService : Service() {
         flushActiveOverspeedEpisode()
         runCatching { overlayPopupManager.hide() }
         runCatching { fusedLocationClient.removeLocationUpdates(locationCallback) }
+        debugSimReceiver?.let { receiver ->
+            runCatching { unregisterReceiver(receiver) }
+        }
+        debugSimReceiver = null
         lookupJob?.cancel()
         lookupJob = null
         runCatching { offlineRoadRepo?.close() }
@@ -544,17 +586,21 @@ class DrivingLocationService : Service() {
     }
 
     private fun syncOverlayPopup() {
-        val state = _hudState.value
-        val shouldShowPopup = !isAppInForeground &&
-            state.isTracking &&
-            !state.isParked &&
-            state.popupEnabled
+        serviceScope.launch(Dispatchers.Main.immediate) {
+            val state = _hudState.value
+            val shouldShowPopup = !isAppInForeground &&
+                state.isTracking &&
+                !state.isParked &&
+                currentPrefs.popupEnabled &&
+                Settings.canDrawOverlays(this@DrivingLocationService)
 
-        runCatching {
-            if (shouldShowPopup) {
-                overlayPopupManager.update(state)
-            } else {
-                overlayPopupManager.hide()
+            runCatching {
+                if (shouldShowPopup) {
+                    Log.d("VeloraPopup", "bg update: speed=${state.currentSpeedKmh}, limit=${state.speedLimitKmh}")
+                    overlayPopupManager.showOrUpdate(state)
+                } else {
+                    overlayPopupManager.hide()
+                }
             }
         }
     }

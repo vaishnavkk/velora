@@ -1,10 +1,5 @@
 package com.speedhud.app.ui
 
-import android.content.Context
-import android.hardware.Sensor
-import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
-import android.hardware.SensorManager
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
@@ -22,11 +17,13 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -57,8 +54,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -83,10 +78,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -109,7 +102,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -128,15 +120,12 @@ import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.math.cos
-import kotlin.math.roundToInt
-import kotlin.math.sin
 
 private val PureBlack = Color(0xFF000000)
 private val ObsidianSurface = Color(0xFF12141C)
 private val ObsidianInner = Color(0xFF0E1017)
 private val SegmentedTrack = Color(0xFF1A1D28)
-private val CalmRingGray = Color(0xFF262B3A)
+private val BlankRingGray = Color(0xFF222634)
 private val ObsidianBorder = Color(0xFF262A38)
 private val StatePillBg = Color(0xFF1F2433)
 
@@ -170,15 +159,6 @@ fun HudScreen(
     var controlsVisible by remember { mutableStateOf(true) }
     var interactionTick by remember { mutableIntStateOf(0) }
     var showLogSheet by remember { mutableStateOf(false) }
-
-    val clockFormatter = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
-    var clockText by remember { mutableStateOf(clockFormatter.format(Date())) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            clockText = clockFormatter.format(Date())
-            delay(1_000L)
-        }
-    }
 
     // Smooth mirror mode horizontal flip animation
     val mirrorScaleX by animateFloatAsState(
@@ -284,11 +264,8 @@ fun HudScreen(
                     ) {
                         VeloraSpeedGauge(
                             state = state,
-                            clockText = clockText,
                             gaugeSize = ringSize,
                             limitFontSize = 76.sp,
-                            clockFontSize = 56.sp,
-                            compassCardinalFontSize = 44.sp,
                         )
 
                         Spacer(modifier = Modifier.width(36.dp))
@@ -300,13 +277,20 @@ fun HudScreen(
                             horizontalAlignment = Alignment.Start,
                             verticalArrangement = Arrangement.Center,
                         ) {
-                            LiveSpeedReadout(
-                                currentSpeedKmh = state.currentSpeedKmh,
-                                speedFontSize = 46.sp,
-                                alignCenter = false,
-                            )
-
-                            Spacer(modifier = Modifier.height(14.dp))
+                            AnimatedVisibility(
+                                visible = state.isTracking,
+                                enter = expandVertically(tween(220)) + fadeIn(tween(220)),
+                                exit = shrinkVertically(tween(180)) + fadeOut(tween(180)),
+                            ) {
+                                Column {
+                                    LiveSpeedReadout(
+                                        currentSpeedKmh = state.currentSpeedKmh,
+                                        speedFontSize = 46.sp,
+                                        alignCenter = false,
+                                    )
+                                    Spacer(modifier = Modifier.height(14.dp))
+                                }
+                            }
 
                             FlowingRoadContextTile(
                                 state = state,
@@ -325,22 +309,26 @@ fun HudScreen(
                     ) {
                         VeloraSpeedGauge(
                             state = state,
-                            clockText = clockText,
                             gaugeSize = 252.dp,
                             limitFontSize = 94.sp,
-                            clockFontSize = 68.sp,
-                            compassCardinalFontSize = 54.sp,
                         )
 
-                        Spacer(modifier = Modifier.height(22.dp))
+                        AnimatedVisibility(
+                            visible = state.isTracking,
+                            enter = expandVertically(tween(220)) + fadeIn(tween(220)),
+                            exit = shrinkVertically(tween(180)) + fadeOut(tween(180)),
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Spacer(modifier = Modifier.height(22.dp))
+                                LiveSpeedReadout(
+                                    currentSpeedKmh = state.currentSpeedKmh,
+                                    speedFontSize = 46.sp,
+                                    alignCenter = true,
+                                )
+                            }
+                        }
 
-                        LiveSpeedReadout(
-                            currentSpeedKmh = state.currentSpeedKmh,
-                            speedFontSize = 46.sp,
-                            alignCenter = true,
-                        )
-
-                        Spacer(modifier = Modifier.height(16.dp))
+                        Spacer(modifier = Modifier.height(if (state.isTracking) 16.dp else 24.dp))
 
                         FlowingRoadContextTile(
                             state = state,
@@ -522,7 +510,7 @@ private fun OverspeedLogSheetContent(
 }
 
 private enum class GaugeDisplayMode {
-    CIRCLE_PAGER,
+    BLANK_IDLE_OR_UNKNOWN,
     KNOWN_LIMIT,
 }
 
@@ -613,73 +601,16 @@ fun NumberFlowText(
 }
 
 @Composable
-private fun rememberCompassHeadingDegrees(
-    state: DrivingHudState,
-    active: Boolean,
-): Float {
-    val context = LocalContext.current
-    var sensorAzimuth by remember { mutableFloatStateOf(0f) }
-
-    DisposableEffect(context, active) {
-        if (!active) {
-            return@DisposableEffect onDispose { }
-        }
-        val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-        val rotationSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-        if (sensorManager == null || rotationSensor == null) {
-            return@DisposableEffect onDispose { }
-        }
-
-        val rotationMatrix = FloatArray(9)
-        val orientation = FloatArray(3)
-        val listener = object : SensorEventListener {
-            override fun onSensorChanged(event: SensorEvent) {
-                SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
-                SensorManager.getOrientation(rotationMatrix, orientation)
-                val deg = ((Math.toDegrees(orientation[0].toDouble()).toFloat() % 360f) + 360f) % 360f
-                sensorAzimuth = deg
-            }
-
-            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
-        }
-        sensorManager.registerListener(listener, rotationSensor, SensorManager.SENSOR_DELAY_UI)
-        onDispose {
-            sensorManager.unregisterListener(listener)
-        }
-    }
-
-    val rawHeading = if (state.isTracking && state.currentSpeedKmh >= 8 && state.bearingDegrees != null) {
-        ((state.bearingDegrees % 360f) + 360f) % 360f
-    } else {
-        sensorAzimuth
-    }
-
-    val unwrappedHolder = remember { floatArrayOf(rawHeading) }
-    val delta = ((rawHeading - unwrappedHolder[0] + 540f) % 360f) - 180f
-    unwrappedHolder[0] += delta
-
-    val animatedHeading by animateFloatAsState(
-        targetValue = unwrappedHolder[0],
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = 220f),
-        label = "compassHeading",
-    )
-    return animatedHeading
-}
-
-@Composable
 private fun VeloraSpeedGauge(
     state: DrivingHudState,
-    clockText: String,
     gaugeSize: Dp,
     limitFontSize: TextUnit,
-    clockFontSize: TextUnit,
-    compassCardinalFontSize: TextUnit,
 ) {
     val limit = state.speedLimitKmh
     val displayMode = if (state.isTracking && limit != null) {
         GaugeDisplayMode.KNOWN_LIMIT
     } else {
-        GaugeDisplayMode.CIRCLE_PAGER
+        GaugeDisplayMode.BLANK_IDLE_OR_UNKNOWN
     }
     val inBuffer = isInToleranceBuffer(state)
 
@@ -695,7 +626,7 @@ private fun VeloraSpeedGauge(
 
     val ringColor by animateColorAsState(
         targetValue = when {
-            displayMode == GaugeDisplayMode.CIRCLE_PAGER -> CalmRingGray
+            displayMode == GaugeDisplayMode.BLANK_IDLE_OR_UNKNOWN -> BlankRingGray
             state.isOverspeeding -> SignalCrimson
             state.isSpecialZone || inBuffer -> AmberAlert
             else -> SilverWhite
@@ -724,10 +655,6 @@ private fun VeloraSpeedGauge(
         ),
         label = "badgePulse",
     )
-
-    val pagerState = rememberPagerState(initialPage = 0) { 2 }
-    val compassActive = displayMode == GaugeDisplayMode.CIRCLE_PAGER && pagerState.currentPage == 1
-    val compassHeading = rememberCompassHeadingDegrees(state = state, active = compassActive)
 
     Box(
         contentAlignment = Alignment.Center,
@@ -765,69 +692,9 @@ private fun VeloraSpeedGauge(
             label = "gaugeModeTransition",
         ) { mode ->
             when (mode) {
-                GaugeDisplayMode.CIRCLE_PAGER -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(CircleShape),
-                    ) {
-                        HorizontalPager(
-                            state = pagerState,
-                            modifier = Modifier.fillMaxSize(),
-                        ) { page ->
-                            if (page == 0) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.fillMaxSize(),
-                                ) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Text(
-                                            text = clockText,
-                                            style = TextStyle(
-                                                fontSize = clockFontSize,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color.White,
-                                                fontFeatureSettings = "tnum",
-                                                textAlign = TextAlign.Center,
-                                            ),
-                                        )
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        Text(
-                                            text = if (state.isTracking) "NO LIMIT" else "READY",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            letterSpacing = 3.sp,
-                                            color = MutedSlate,
-                                        )
-                                    }
-                                }
-                            } else {
-                                CompassCirclePage(
-                                    headingDegrees = compassHeading,
-                                    cardinalFontSize = compassCardinalFontSize,
-                                )
-                            }
-                        }
-
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = 24.dp),
-                        ) {
-                            repeat(2) { dotIdx ->
-                                Box(
-                                    modifier = Modifier
-                                        .size(4.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (pagerState.currentPage == dotIdx) SilverWhite else WordmarkGray,
-                                        ),
-                                )
-                            }
-                        }
-                    }
+                GaugeDisplayMode.BLANK_IDLE_OR_UNKNOWN -> {
+                    // Clean blank interior when idle or unknown road limit
+                    Spacer(modifier = Modifier.fillMaxSize())
                 }
 
                 GaugeDisplayMode.KNOWN_LIMIT -> {
@@ -859,81 +726,6 @@ private fun VeloraSpeedGauge(
             WarningTriangleBadge(
                 color = if (state.isOverspeeding) SignalCrimson else AmberAlert,
                 modifier = Modifier.size(44.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun CompassCirclePage(
-    headingDegrees: Float,
-    cardinalFontSize: TextUnit,
-) {
-    val normalized = (((headingDegrees % 360f) + 360f) % 360f)
-    val cardinals = remember { listOf("N", "NE", "E", "SE", "S", "SW", "W", "NW") }
-    val cardinal = cardinals[((normalized + 22.5f) / 45f).toInt() % 8]
-    val degreesLabel = String.format(Locale.US, "%03d°", normalized.roundToInt() % 360)
-
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier.fillMaxSize(),
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val cx = size.width / 2f
-            val cy = size.height / 2f
-            val pointerRadius = (size.minDimension / 2f) - 20.dp.toPx()
-            val rad = Math.toRadians((normalized - 90f).toDouble())
-            val px = cx + (pointerRadius * cos(rad)).toFloat()
-            val py = cy + (pointerRadius * sin(rad)).toFloat()
-
-            val perpRad = rad + Math.PI / 2.0
-            val tipR = pointerRadius + 9.dp.toPx()
-            val baseR = pointerRadius - 6.dp.toPx()
-            val halfW = 6.dp.toPx()
-            val tipX = cx + (tipR * cos(rad)).toFloat()
-            val tipY = cy + (tipR * sin(rad)).toFloat()
-            val baseCx = cx + (baseR * cos(rad)).toFloat()
-            val baseCy = cy + (baseR * sin(rad)).toFloat()
-            val leftX = baseCx + (halfW * cos(perpRad)).toFloat()
-            val leftY = baseCy + (halfW * sin(perpRad)).toFloat()
-            val rightX = baseCx - (halfW * cos(perpRad)).toFloat()
-            val rightY = baseCy - (halfW * sin(perpRad)).toFloat()
-
-            val pointerPath = Path().apply {
-                moveTo(tipX, tipY)
-                lineTo(leftX, leftY)
-                lineTo(rightX, rightY)
-                close()
-            }
-            drawPath(path = pointerPath, color = SignalCrimson)
-
-            drawCircle(
-                color = SilverWhite.copy(alpha = 0.7f),
-                radius = 3.dp.toPx(),
-                center = Offset(px, py),
-            )
-        }
-
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = cardinal,
-                style = TextStyle(
-                    fontSize = cardinalFontSize,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    textAlign = TextAlign.Center,
-                ),
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = degreesLabel,
-                style = TextStyle(
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MutedSlate,
-                    fontFeatureSettings = "tnum",
-                    textAlign = TextAlign.Center,
-                ),
             )
         }
     }
