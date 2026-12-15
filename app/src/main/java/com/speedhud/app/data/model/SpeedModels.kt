@@ -157,6 +157,7 @@ data class DrivingHudState(
     val popupEnabled: Boolean = true,
     val statusMessage: String = "Ready to start HUD",
     val gpsAccuracyMeters: Float? = null,
+    val bearingDegrees: Float? = null,
     val lastLookupError: String? = null,
     val latitude: Double? = null,
     val longitude: Double? = null,

@@ -267,7 +267,7 @@ class OverpassRoadLookupRepository(
             val lon = String.format(Locale.US, "%.6f", longitude)
             return """
                 [out:json][timeout:15];
-                way(around:$CORRIDOR_RADIUS_METERS,$lat,$lon)["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service)$"]["service"!~"^(parking_aisle|driveway)$"];
+                way(around:$CORRIDOR_RADIUS_METERS,$lat,$lon)["highway"~"^(motorway|trunk|primary|secondary|tertiary)$"];
                 out tags geom;
                 nwr(around:$CORRIDOR_RADIUS_METERS,$lat,$lon)["amenity"~"^(school|hospital)$"];
                 out center tags;

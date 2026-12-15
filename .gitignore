@@ -11,3 +11,4 @@ captures/
 .cxx/
 *.keystore
 *.jks
+verification_screenshots/

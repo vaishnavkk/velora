@@ -10,6 +10,8 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
@@ -25,12 +27,28 @@ import kotlin.math.abs
 class OverlayPopupManager(private val context: Context) {
 
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var popupView: HudPopupView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private var snapAnimator: ValueAnimator? = null
     private var isHiding: Boolean = false
 
+    val isVisible: Boolean
+        get() = popupView?.isAttachedToWindow == true && !isHiding
+
+    fun update(state: DrivingHudState) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            showOrUpdate(state)
+        } else {
+            mainHandler.post { showOrUpdate(state) }
+        }
+    }
+
     fun showOrUpdate(state: DrivingHudState) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { showOrUpdate(state) }
+            return
+        }
         runCatching {
             if (!Settings.canDrawOverlays(context)) {
                 hide()
@@ -100,6 +118,10 @@ class OverlayPopupManager(private val context: Context) {
     }
 
     fun hide() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { hide() }
+            return
+        }
         runCatching {
             val view = popupView ?: return
             if (isHiding) return
@@ -286,7 +308,7 @@ class OverlayPopupManager(private val context: Context) {
         private val badgePath = Path()
 
         private val silverWhite = Color.parseColor("#F5F7FA")
-        private val calmDimRing = Color.parseColor("#2A2F3F")
+        private val calmDimRing = Color.parseColor("#262B3A")
         private val signalCrimson = Color.parseColor("#FF2D2D")
         private val alertRed = Color.parseColor("#FF3B30")
         private val zoneAmber = Color.parseColor("#FF9F0A")

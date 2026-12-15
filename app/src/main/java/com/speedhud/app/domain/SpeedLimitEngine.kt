@@ -166,8 +166,13 @@ class SpeedLimitEngine(
             )
         }
 
-        // 4. isMunicipalLimit == true on classified roads (tertiary and above) -> vehicleLimits.cityLimit
-        if (road.isMunicipalLimit) {
+        // 4. isMunicipalLimit == true on non-expressway city/municipal roads -> vehicleLimits.cityLimit
+        // Divided 4+/6+ lane NH corridors (bypasses/flyovers) retain NH limits unless explicitly maxspeed-tagged.
+        val (matrixCategory, confirmedGeometry) = classifyMatrix(road)
+        val isDividedNhCorridor = matrixCategory == RoadCategory.NH_FOUR_LANE_DIVIDED ||
+            matrixCategory == RoadCategory.NH_SIX_LANE_DIVIDED
+
+        if (road.isMunicipalLimit && !isDividedNhCorridor) {
             val cityLimit = vehicleLimits.cityLimit
             return SpeedLimitResult(
                 limitKmh = cityLimit,
@@ -185,7 +190,7 @@ class SpeedLimitEngine(
         }
 
         // 5. Classified road matrix
-        val (category, confirmedGeometry) = classifyMatrix(road)
+        val category = matrixCategory
         val matrixLimit = when (category) {
             RoadCategory.NH_SIX_LANE_DIVIDED -> vehicleLimits.nhSixLaneDivided
             RoadCategory.NH_FOUR_LANE_DIVIDED -> vehicleLimits.nhFourLaneDivided
