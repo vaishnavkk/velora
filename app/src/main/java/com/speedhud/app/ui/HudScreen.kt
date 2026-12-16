@@ -125,7 +125,6 @@ private val PureBlack = Color(0xFF000000)
 private val ObsidianSurface = Color(0xFF12141C)
 private val ObsidianInner = Color(0xFF0E1017)
 private val SegmentedTrack = Color(0xFF1A1D28)
-private val BlankRingGray = Color(0xFF222634)
 private val ObsidianBorder = Color(0xFF262A38)
 private val StatePillBg = Color(0xFF1F2433)
 
@@ -251,89 +250,133 @@ fun HudScreen(
                             .align(Alignment.Center)
                             .offset { burnInOffset },
                     )
-                } else if (isLandscape) {
-                    val ringSize = (availableHeight * 0.58f).coerceIn(176.dp, 224.dp)
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .offset { burnInOffset }
-                            .fillMaxWidth()
-                            .padding(horizontal = 36.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        VeloraSpeedGauge(
-                            state = state,
-                            gaugeSize = ringSize,
-                            limitFontSize = 76.sp,
-                        )
+                } else {
+                    val hasKnownLimit = state.isTracking && state.speedLimitKmh != null
+                    val speedFontSp by animateFloatAsState(
+                        targetValue = when {
+                            hasKnownLimit -> 44f
+                            isLandscape -> 72f
+                            else -> 88f
+                        },
+                        animationSpec = spring(
+                            dampingRatio = 0.85f,
+                            stiffness = Spring.StiffnessMediumLow,
+                        ),
+                        label = "liveSpeedFontSp",
+                    )
 
-                        Spacer(modifier = Modifier.width(36.dp))
-
-                        Column(
+                    if (isLandscape) {
+                        val ringSize = (availableHeight * 0.58f).coerceIn(176.dp, 224.dp)
+                        Row(
                             modifier = Modifier
-                                .weight(1f, fill = false)
+                                .align(Alignment.Center)
+                                .offset { burnInOffset }
+                                .fillMaxWidth()
+                                .padding(horizontal = 36.dp)
                                 .animateContentSize(),
-                            horizontalAlignment = Alignment.Start,
-                            verticalArrangement = Arrangement.Center,
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             AnimatedVisibility(
-                                visible = state.isTracking,
-                                enter = expandVertically(tween(220)) + fadeIn(tween(220)),
-                                exit = shrinkVertically(tween(180)) + fadeOut(tween(180)),
+                                visible = hasKnownLimit,
+                                enter = fadeIn(tween(260)) +
+                                    scaleIn(
+                                        initialScale = 0.85f,
+                                        animationSpec = spring(
+                                            dampingRatio = 0.85f,
+                                            stiffness = Spring.StiffnessMediumLow,
+                                        ),
+                                    ) +
+                                    expandVertically(expandFrom = Alignment.CenterVertically),
+                                exit = fadeOut(tween(200)) +
+                                    scaleOut(targetScale = 0.85f) +
+                                    shrinkVertically(shrinkTowards = Alignment.CenterVertically),
                             ) {
-                                Column {
-                                    LiveSpeedReadout(
-                                        currentSpeedKmh = state.currentSpeedKmh,
-                                        speedFontSize = 46.sp,
-                                        alignCenter = false,
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    VeloraSpeedGauge(
+                                        state = state,
+                                        gaugeSize = ringSize,
+                                        limitFontSize = 76.sp,
                                     )
-                                    Spacer(modifier = Modifier.height(14.dp))
+                                    Spacer(modifier = Modifier.width(36.dp))
                                 }
                             }
+
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .animateContentSize(),
+                                horizontalAlignment = if (hasKnownLimit) Alignment.Start else Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                LiveSpeedReadout(
+                                    currentSpeedKmh = if (state.isTracking) state.currentSpeedKmh else 0,
+                                    speedFontSize = speedFontSp.sp,
+                                    stackedUnit = !hasKnownLimit,
+                                    alignCenter = !hasKnownLimit,
+                                )
+
+                                Spacer(modifier = Modifier.height(14.dp))
+
+                                FlowingRoadContextTile(
+                                    state = state,
+                                    logCount = overspeedEvents.size,
+                                )
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .offset { burnInOffset }
+                                .padding(horizontal = 20.dp)
+                                .animateContentSize(
+                                    animationSpec = spring(
+                                        dampingRatio = 0.85f,
+                                        stiffness = Spring.StiffnessMediumLow,
+                                    ),
+                                ),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            AnimatedVisibility(
+                                visible = hasKnownLimit,
+                                enter = fadeIn(tween(260)) +
+                                    scaleIn(
+                                        initialScale = 0.85f,
+                                        animationSpec = spring(
+                                            dampingRatio = 0.85f,
+                                            stiffness = Spring.StiffnessMediumLow,
+                                        ),
+                                    ) +
+                                    expandVertically(expandFrom = Alignment.CenterVertically),
+                                exit = fadeOut(tween(200)) +
+                                    scaleOut(targetScale = 0.85f) +
+                                    shrinkVertically(shrinkTowards = Alignment.CenterVertically),
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    VeloraSpeedGauge(
+                                        state = state,
+                                        gaugeSize = 252.dp,
+                                        limitFontSize = 94.sp,
+                                    )
+                                    Spacer(modifier = Modifier.height(20.dp))
+                                }
+                            }
+
+                            LiveSpeedReadout(
+                                currentSpeedKmh = if (state.isTracking) state.currentSpeedKmh else 0,
+                                speedFontSize = speedFontSp.sp,
+                                stackedUnit = !hasKnownLimit,
+                                alignCenter = true,
+                            )
+
+                            Spacer(modifier = Modifier.height(if (hasKnownLimit) 16.dp else 20.dp))
 
                             FlowingRoadContextTile(
                                 state = state,
                                 logCount = overspeedEvents.size,
                             )
                         }
-                    }
-                } else {
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .offset { burnInOffset }
-                            .padding(horizontal = 20.dp)
-                            .animateContentSize(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        VeloraSpeedGauge(
-                            state = state,
-                            gaugeSize = 252.dp,
-                            limitFontSize = 94.sp,
-                        )
-
-                        AnimatedVisibility(
-                            visible = state.isTracking,
-                            enter = expandVertically(tween(220)) + fadeIn(tween(220)),
-                            exit = shrinkVertically(tween(180)) + fadeOut(tween(180)),
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Spacer(modifier = Modifier.height(22.dp))
-                                LiveSpeedReadout(
-                                    currentSpeedKmh = state.currentSpeedKmh,
-                                    speedFontSize = 46.sp,
-                                    alignCenter = true,
-                                )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(if (state.isTracking) 16.dp else 24.dp))
-
-                        FlowingRoadContextTile(
-                            state = state,
-                            logCount = overspeedEvents.size,
-                        )
                     }
                 }
             }
@@ -509,11 +552,6 @@ private fun OverspeedLogSheetContent(
     }
 }
 
-private enum class GaugeDisplayMode {
-    BLANK_IDLE_OR_UNKNOWN,
-    KNOWN_LIMIT,
-}
-
 private fun isInToleranceBuffer(state: DrivingHudState): Boolean {
     val limit = state.speedLimitKmh ?: return false
     return state.isTracking && !state.isOverspeeding && state.currentSpeedKmh > limit
@@ -607,26 +645,15 @@ private fun VeloraSpeedGauge(
     limitFontSize: TextUnit,
 ) {
     val limit = state.speedLimitKmh
-    val displayMode = if (state.isTracking && limit != null) {
-        GaugeDisplayMode.KNOWN_LIMIT
-    } else {
-        GaugeDisplayMode.BLANK_IDLE_OR_UNKNOWN
+    val retainedLimitHolder = remember { intArrayOf(limit ?: 60) }
+    if (limit != null) {
+        retainedLimitHolder[0] = limit
     }
+    val displayLimit = limit ?: retainedLimitHolder[0]
     val inBuffer = isInToleranceBuffer(state)
-
-    val ringStrokeDp by animateDpAsState(
-        targetValue = when {
-            !state.isTracking -> 10.dp
-            limit == null -> 11.dp
-            else -> 13.dp
-        },
-        animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
-        label = "ringStrokeWidth",
-    )
 
     val ringColor by animateColorAsState(
         targetValue = when {
-            displayMode == GaugeDisplayMode.BLANK_IDLE_OR_UNKNOWN -> BlankRingGray
             state.isOverspeeding -> SignalCrimson
             state.isSpecialZone || inBuffer -> AmberAlert
             else -> SilverWhite
@@ -648,7 +675,7 @@ private fun VeloraSpeedGauge(
     val infiniteTransition = rememberInfiniteTransition(label = "overspeedPulse")
     val pulseScale by infiniteTransition.animateFloat(
         initialValue = 1.0f,
-        targetValue = if (state.isOverspeeding && displayMode == GaugeDisplayMode.KNOWN_LIMIT) 1.12f else 1.0f,
+        targetValue = if (state.isOverspeeding && limit != null) 1.12f else 1.0f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 550, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
@@ -661,7 +688,7 @@ private fun VeloraSpeedGauge(
         modifier = Modifier.size(gaugeSize),
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val strokePx = ringStrokeDp.toPx()
+            val strokePx = 13.dp.toPx()
             val radius = (size.minDimension / 2f) - strokePx / 2f - 2.dp.toPx()
             val center = Offset(size.width / 2f, size.height / 2f)
 
@@ -683,33 +710,14 @@ private fun VeloraSpeedGauge(
             }
         }
 
-        AnimatedContent(
-            targetState = displayMode,
-            transitionSpec = {
-                fadeIn(tween(240, easing = FastOutSlowInEasing))
-                    .togetherWith(fadeOut(tween(240, easing = FastOutSlowInEasing)))
-            },
-            label = "gaugeModeTransition",
-        ) { mode ->
-            when (mode) {
-                GaugeDisplayMode.BLANK_IDLE_OR_UNKNOWN -> {
-                    // Clean blank interior when idle or unknown road limit
-                    Spacer(modifier = Modifier.fillMaxSize())
-                }
-
-                GaugeDisplayMode.KNOWN_LIMIT -> {
-                    NumberFlowText(
-                        value = limit ?: 0,
-                        fontSize = limitFontSize,
-                        color = limitNumberColor,
-                    )
-                }
-            }
-        }
+        NumberFlowText(
+            value = displayLimit,
+            fontSize = limitFontSize,
+            color = limitNumberColor,
+        )
 
         AnimatedVisibility(
-            visible = displayMode == GaugeDisplayMode.KNOWN_LIMIT &&
-                (state.isOverspeeding || state.isSpecialZone),
+            visible = limit != null && (state.isOverspeeding || state.isSpecialZone),
             enter = scaleIn(
                 animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
             ) + fadeIn(tween(200)),
@@ -770,25 +778,49 @@ private fun WarningTriangleBadge(
 private fun LiveSpeedReadout(
     currentSpeedKmh: Int,
     speedFontSize: TextUnit,
+    stackedUnit: Boolean,
     alignCenter: Boolean,
 ) {
-    Row(
-        verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = if (alignCenter) Arrangement.Center else Arrangement.Start,
+    Column(
+        horizontalAlignment = if (alignCenter) Alignment.CenterHorizontally else Alignment.Start,
+        modifier = Modifier.animateContentSize(
+            animationSpec = spring(
+                dampingRatio = 0.85f,
+                stiffness = Spring.StiffnessMediumLow,
+            ),
+        ),
     ) {
-        NumberFlowText(
-            value = currentSpeedKmh,
-            fontSize = speedFontSize,
-            color = Color.White,
-        )
-        Spacer(modifier = Modifier.width(6.dp))
-        Text(
-            text = "km/h",
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Medium,
-            color = MutedSlate,
-            modifier = Modifier.padding(bottom = 8.dp),
-        )
+        Row(
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = if (alignCenter) Arrangement.Center else Arrangement.Start,
+        ) {
+            NumberFlowText(
+                value = currentSpeedKmh,
+                fontSize = speedFontSize,
+                color = Color.White,
+            )
+            AnimatedVisibility(visible = !stackedUnit) {
+                Row {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "km/h",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MutedSlate,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                }
+            }
+        }
+        AnimatedVisibility(visible = stackedUnit) {
+            Text(
+                text = "km/h",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Medium,
+                color = MutedSlate,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
     }
 }
 

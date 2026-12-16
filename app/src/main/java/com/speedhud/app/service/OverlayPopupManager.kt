@@ -1,5 +1,6 @@
 package com.speedhud.app.service
 
+import android.animation.ArgbEvaluator
 import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
@@ -8,7 +9,6 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
-import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
@@ -80,8 +80,8 @@ class OverlayPopupManager(private val context: Context) {
                 }
             }
 
-            val widthPx = dp(72f).toInt()
-            val heightPx = dp(72f).toInt()
+            val widthPx = dp(64f).toInt()
+            val heightPx = dp(64f).toInt()
             val params = WindowManager.LayoutParams(
                 widthPx,
                 heightPx,
@@ -264,19 +264,30 @@ class OverlayPopupManager(private val context: Context) {
             style = Paint.Style.FILL
         }
         private val pillStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#262A38")
+            color = Color.parseColor("#2A2F40")
             style = Paint.Style.STROKE
             strokeWidth = 1.0f * density
         }
         private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 4.5f * density
+            strokeWidth = 4.2f * density
             strokeCap = Paint.Cap.ROUND
+        }
+        private val noLimitRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#3A4052")
+            style = Paint.Style.STROKE
+            strokeWidth = 3.5f * density
+        }
+        private val noLimitSlashPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#8A92A6")
+            style = Paint.Style.STROKE
+            strokeWidth = 2.0f * density
+            strokeCap = Paint.Cap.BUTT
         }
         private val limitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textAlign = Paint.Align.CENTER
             typeface = Typeface.DEFAULT_BOLD
-            textSize = sp(22f)
+            textSize = sp(19f)
         }
         private val badgeFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
@@ -285,61 +296,111 @@ class OverlayPopupManager(private val context: Context) {
             style = Paint.Style.STROKE
             strokeJoin = Paint.Join.ROUND
             strokeCap = Paint.Cap.ROUND
-            strokeWidth = 2.2f * density
+            strokeWidth = 2.0f * density
         }
         private val bangPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             style = Paint.Style.FILL
         }
 
-        private val pillRect = RectF()
+        private val innerClipPath = Path()
         private val badgePath = Path()
 
         private val silverWhite = Color.parseColor("#F5F7FA")
-        private val calmDimRing = Color.parseColor("#262B3A")
         private val signalCrimson = Color.parseColor("#FF2D2D")
         private val zoneAmber = Color.parseColor("#FF9F0A")
 
+        private var displayedRingColor: Int = silverWhite
+        private var targetRingColor: Int = silverWhite
+        private var colorAnimator: ValueAnimator? = null
+
         fun updateState(state: DrivingHudState) {
             currentState = state
+            val limit = state.speedLimitKmh
+            if (limit != null) {
+                val inBuffer = !state.isOverspeeding && state.currentSpeedKmh > limit
+                val nextColor = when {
+                    state.isOverspeeding -> signalCrimson
+                    state.isSpecialZone || inBuffer -> zoneAmber
+                    else -> silverWhite
+                }
+                if (nextColor != targetRingColor) {
+                    val fromColor = displayedRingColor
+                    targetRingColor = nextColor
+                    colorAnimator?.cancel()
+                    if (isAttachedToWindow) {
+                        colorAnimator = ValueAnimator.ofObject(ArgbEvaluator(), fromColor, nextColor).apply {
+                            duration = 320L
+                            addUpdateListener { anim ->
+                                displayedRingColor = anim.animatedValue as Int
+                                invalidate()
+                            }
+                            start()
+                        }
+                    } else {
+                        displayedRingColor = nextColor
+                    }
+                }
+            } else {
+                colorAnimator?.cancel()
+            }
             invalidate()
             postInvalidate()
+        }
+
+        override fun onDetachedFromWindow() {
+            colorAnimator?.cancel()
+            colorAnimator = null
+            super.onDetachedFromWindow()
         }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             val w = width.toFloat()
             val h = height.toFloat()
-            val pad = 1f * density
-            val corner = 20f * density
-            pillRect.set(pad, pad, w - pad, h - pad)
-
-            canvas.drawRoundRect(pillRect, corner, corner, bgPaint)
-            canvas.drawRoundRect(pillRect, corner, corner, pillStrokePaint)
-
             val cx = w / 2f
             val cy = h / 2f
-            val circleRadius = 25f * density
+            val outerRadius = (minOf(w, h) / 2f) - 1.0f * density
+
+            canvas.drawCircle(cx, cy, outerRadius, bgPaint)
+            canvas.drawCircle(cx, cy, outerRadius, pillStrokePaint)
 
             val limit = currentState.speedLimitKmh
             if (limit == null) {
-                // Unknown street limit: calm empty dim ring with completely blank center
-                ringPaint.shader = null
-                ringPaint.color = calmDimRing
-                canvas.drawCircle(cx, cy, circleRadius, ringPaint)
+                // International "no posted speed limit" sign (three 45-deg bottom-left to top-right lines)
+                val ringRadius = 21.5f * density
+                canvas.drawCircle(cx, cy, ringRadius, noLimitRingPaint)
+
+                val innerRadius = (ringRadius - noLimitRingPaint.strokeWidth / 2f - 1.5f * density).coerceAtLeast(4f)
+                innerClipPath.reset()
+                innerClipPath.addCircle(cx, cy, innerRadius, Path.Direction.CW)
+
+                canvas.save()
+                canvas.clipPath(innerClipPath)
+                val span = innerRadius * 1.6f
+                val step = 4.4f * density
+                for (i in -1..1) {
+                    val shift = i * step
+                    // Shift along (+1, +1) perpendicular to the bottom-left -> top-right 45 deg axis
+                    val off = shift * 0.7071f
+                    canvas.drawLine(
+                        cx - span + off,
+                        cy + span + off,
+                        cx + span + off,
+                        cy - span + off,
+                        noLimitSlashPaint,
+                    )
+                }
+                canvas.restore()
                 return
             }
 
-            val inToleranceBuffer = !currentState.isOverspeeding && currentState.currentSpeedKmh > limit
-            val ringColor = when {
-                currentState.isOverspeeding -> signalCrimson
-                currentState.isSpecialZone || inToleranceBuffer -> zoneAmber
-                else -> silverWhite
-            }
+            val circleRadius = 22.5f * density
             ringPaint.shader = null
-            ringPaint.color = ringColor
+            ringPaint.color = displayedRingColor
             canvas.drawCircle(cx, cy, circleRadius, ringPaint)
 
+            val inToleranceBuffer = !currentState.isOverspeeding && currentState.currentSpeedKmh > limit
             limitPaint.color = when {
                 currentState.isOverspeeding -> signalCrimson
                 currentState.isSpecialZone || inToleranceBuffer -> zoneAmber
@@ -350,12 +411,12 @@ class OverlayPopupManager(private val context: Context) {
 
             if (currentState.isOverspeeding || currentState.isSpecialZone) {
                 val badgeColor = if (currentState.isOverspeeding) signalCrimson else zoneAmber
-                drawWarningBadge(canvas, cx + circleRadius * 0.72f, cy + circleRadius * 0.72f, badgeColor)
+                drawWarningBadge(canvas, cx + circleRadius * 0.70f, cy + circleRadius * 0.70f, badgeColor)
             }
         }
 
         private fun drawWarningBadge(canvas: Canvas, bx: Float, by: Float, color: Int) {
-            val r = 7.5f * density
+            val r = 6.5f * density
             badgePath.reset()
             badgePath.moveTo(bx, by - r)
             badgePath.lineTo(bx + r * 0.92f, by + r * 0.78f)
