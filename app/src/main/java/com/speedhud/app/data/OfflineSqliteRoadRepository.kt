@@ -65,10 +65,35 @@ class OfflineSqliteRoadRepository(
 
         val db = getOrOpenDatabase()
         if (db == null) {
-            return@withContext fallbackRepo.lookupRoad(latitude, longitude, bearingDegrees)
+            return@withContext runCatching {
+                fallbackRepo.lookupRoad(latitude, longitude, bearingDegrees)
+            }.getOrNull()
         }
 
-        queryLocalSqlite(db, latitude, longitude, bearingDegrees)
+        val sqliteResult = runCatching {
+            queryLocalSqlite(db, latitude, longitude, bearingDegrees)
+        }
+        if (sqliteResult.isSuccess) {
+            return@withContext sqliteResult.getOrNull()
+        }
+
+        // Corrupted DB on disk: wipe and re-copy cleanly once, otherwise fall back safely
+        resetCorruptedDatabaseCopy()
+        val recoveredDb = getOrOpenDatabase()
+        if (recoveredDb != null) {
+            runCatching {
+                return@withContext queryLocalSqlite(recoveredDb, latitude, longitude, bearingDegrees)
+            }
+        }
+        runCatching { fallbackRepo.lookupRoad(latitude, longitude, bearingDegrees) }.getOrNull()
+    }
+
+    private fun resetCorruptedDatabaseCopy() {
+        runCatching { database?.close() }
+        database = null
+        dbInitAttempted = false
+        runCatching { File(context.filesDir, DB_FILE_NAME).delete() }
+        runCatching { File(context.filesDir, DB_VERSION_FILE_NAME).delete() }
     }
 
     fun close() {
@@ -218,46 +243,50 @@ class OfflineSqliteRoadRepository(
 
         fun parseCoordsJson(json: String): List<Pair<Double, Double>> {
             if (json.isBlank()) return emptyList()
-            val arr = JSONArray(json)
-            val result = ArrayList<Pair<Double, Double>>(arr.length())
-            for (i in 0 until arr.length()) {
-                val pt = arr.optJSONArray(i) ?: continue
-                if (pt.length() >= 2) {
-                    result += pt.getDouble(0) to pt.getDouble(1)
+            return runCatching {
+                val arr = JSONArray(json)
+                val result = ArrayList<Pair<Double, Double>>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val pt = arr.optJSONArray(i) ?: continue
+                    if (pt.length() >= 2) {
+                        result += pt.getDouble(0) to pt.getDouble(1)
+                    }
                 }
-            }
-            return result
+                result
+            }.getOrElse { emptyList() }
         }
 
         fun parsePolygonsJson(json: String): List<List<Pair<Double, Double>>> {
             if (json.isBlank()) return emptyList()
-            val root = JSONArray(json)
-            if (root.length() == 0) return emptyList()
-            val first = root.optJSONArray(0) ?: return emptyList()
-            if (first.length() == 0) return emptyList()
+            return runCatching {
+                val root = JSONArray(json)
+                if (root.length() == 0) return emptyList()
+                val first = root.optJSONArray(0) ?: return emptyList()
+                if (first.length() == 0) return emptyList()
 
-            // Distinguish [[lat, lon], ...] vs [[[lat, lon], ...], ...]
-            val isMultiRing = first.optJSONArray(0) != null
-            return if (isMultiRing) {
-                val rings = ArrayList<List<Pair<Double, Double>>>(root.length())
-                for (r in 0 until root.length()) {
-                    val ringArr = root.optJSONArray(r) ?: continue
-                    val ring = ArrayList<Pair<Double, Double>>(ringArr.length())
-                    for (i in 0 until ringArr.length()) {
-                        val pt = ringArr.optJSONArray(i) ?: continue
+                // Distinguish [[lat, lon], ...] vs [[[lat, lon], ...], ...]
+                val isMultiRing = first.optJSONArray(0) != null
+                if (isMultiRing) {
+                    val rings = ArrayList<List<Pair<Double, Double>>>(root.length())
+                    for (r in 0 until root.length()) {
+                        val ringArr = root.optJSONArray(r) ?: continue
+                        val ring = ArrayList<Pair<Double, Double>>(ringArr.length())
+                        for (i in 0 until ringArr.length()) {
+                            val pt = ringArr.optJSONArray(i) ?: continue
+                            if (pt.length() >= 2) ring += pt.getDouble(0) to pt.getDouble(1)
+                        }
+                        if (ring.size >= 3) rings += ring
+                    }
+                    rings
+                } else {
+                    val ring = ArrayList<Pair<Double, Double>>(root.length())
+                    for (i in 0 until root.length()) {
+                        val pt = root.optJSONArray(i) ?: continue
                         if (pt.length() >= 2) ring += pt.getDouble(0) to pt.getDouble(1)
                     }
-                    if (ring.size >= 3) rings += ring
+                    if (ring.size >= 3) listOf(ring) else emptyList()
                 }
-                rings
-            } else {
-                val ring = ArrayList<Pair<Double, Double>>(root.length())
-                for (i in 0 until root.length()) {
-                    val pt = root.optJSONArray(i) ?: continue
-                    if (pt.length() >= 2) ring += pt.getDouble(0) to pt.getDouble(1)
-                }
-                if (ring.size >= 3) listOf(ring) else emptyList()
-            }
+            }.getOrElse { emptyList() }
         }
 
         fun isPointInPolygon(

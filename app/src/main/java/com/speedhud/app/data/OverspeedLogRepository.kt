@@ -18,13 +18,16 @@ class OverspeedLogRepository(
     @Synchronized
     fun loadEvents(nowMs: Long = System.currentTimeMillis()): List<OverspeedEvent> {
         if (!logFile.exists()) return emptyList()
+        var corrupted = false
         val parsed = runCatching {
             val raw = logFile.readText()
             if (raw.isBlank()) emptyList() else json.decodeFromString(listSerializer, raw)
+        }.onFailure {
+            corrupted = true
         }.getOrElse { emptyList() }
 
         val valid = pruneExpired(parsed, nowMs)
-        if (valid.size != parsed.size) {
+        if (corrupted || valid.size != parsed.size) {
             saveEvents(valid)
         }
         return valid

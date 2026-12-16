@@ -14,6 +14,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.location.Location
+import android.location.LocationManager
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Build
@@ -26,6 +27,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
@@ -94,9 +96,14 @@ class DrivingLocationService : Service() {
     private var ttsReady: Boolean = false
     private var toneGenerator: ToneGenerator? = null
     private var debugSimReceiver: BroadcastReceiver? = null
+    private var gpsProviderReceiver: BroadcastReceiver? = null
 
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
+            if (!hasLocationPermission()) {
+                stopTrackingAndCleanup("Location permission revoked")
+                return
+            }
             val location = result.lastLocation ?: return
             handleLocationUpdate(location)
         }
@@ -122,7 +129,30 @@ class DrivingLocationService : Service() {
         createNotificationChannel()
         observePreferences()
         observeHudStateForPopup()
+        registerGpsProviderReceiver()
         registerDebugSimReceiverIfDebug()
+        syncGpsAvailability(this)
+    }
+
+    private fun registerGpsProviderReceiver() {
+        if (gpsProviderReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                syncGpsAvailability(this@DrivingLocationService)
+            }
+        }
+        gpsProviderReceiver = receiver
+        val filter = IntentFilter(LocationManager.PROVIDERS_CHANGED_ACTION).apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                addAction(LocationManager.MODE_CHANGED_ACTION)
+            }
+        }
+        ContextCompat.registerReceiver(
+            this,
+            receiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
     }
 
     private fun observeHudStateForPopup() {
@@ -195,11 +225,22 @@ class DrivingLocationService : Service() {
             lastSpokenLimitKmh = null
             lastSpokenSpecialZone = false
         }
-        startInForeground(buildNotification("Monitoring road speed limit"))
+        try {
+            startInForeground(buildNotification("Monitoring road speed limit"))
+        } catch (se: SecurityException) {
+            stopTrackingAndCleanup("Location permission required")
+            return START_NOT_STICKY
+        } catch (e: Exception) {
+            stopTrackingAndCleanup("Unable to start HUD service")
+            return START_NOT_STICKY
+        }
+
+        val gpsEnabled = isLocationServicesEnabled(this)
         _hudState.update {
             it.copy(
                 isTracking = true,
                 isParked = false,
+                isGpsEnabled = gpsEnabled,
                 currentSpeedKmh = if (wasTracking) it.currentSpeedKmh else 0,
                 speedLimitKmh = if (wasTracking) it.speedLimitKmh else null,
                 alertThresholdKmh = if (wasTracking) it.alertThresholdKmh else null,
@@ -207,7 +248,7 @@ class DrivingLocationService : Service() {
                 isSpecialZone = if (wasTracking) it.isSpecialZone else false,
                 roadCategory = if (wasTracking) it.roadCategory else RoadCategory.UNKNOWN,
                 roadName = if (wasTracking) it.roadName else "Acquiring GPS...",
-                statusMessage = "Acquiring GPS signal...",
+                statusMessage = if (gpsEnabled) "Acquiring GPS signal..." else "GPS is Off · Enable Location",
             )
         }
         startLocationUpdates()
@@ -240,6 +281,10 @@ class DrivingLocationService : Service() {
             runCatching { unregisterReceiver(receiver) }
         }
         debugSimReceiver = null
+        gpsProviderReceiver?.let { receiver ->
+            runCatching { unregisterReceiver(receiver) }
+        }
+        gpsProviderReceiver = null
         lookupJob?.cancel()
         lookupJob = null
         runCatching { offlineRoadRepo?.close() }
@@ -317,27 +362,28 @@ class DrivingLocationService : Service() {
 
     private fun startLocationUpdates() {
         if (isLocationUpdatesActive) return
+        if (!hasLocationPermission()) {
+            stopTrackingAndCleanup("Location permission required")
+            return
+        }
         val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, GPS_INTERVAL_MS)
             .setMinUpdateIntervalMillis(GPS_INTERVAL_MS)
             .setMaxUpdateDelayMillis(0L)
             .build()
 
-        runCatching {
+        try {
             fusedLocationClient.requestLocationUpdates(
                 request,
                 locationCallback,
                 Looper.getMainLooper(),
             )
             isLocationUpdatesActive = true
-        }.onFailure { err ->
+        } catch (se: SecurityException) {
             isLocationUpdatesActive = false
-            _hudState.update {
-                it.copy(
-                    isTracking = false,
-                    statusMessage = "Location error: ${err.message ?: "unavailable"}",
-                )
-            }
-            stopSelf()
+            stopTrackingAndCleanup("Location permission revoked")
+        } catch (err: Exception) {
+            isLocationUpdatesActive = false
+            stopTrackingAndCleanup("Location error: ${err.message ?: "unavailable"}")
         }
     }
 
@@ -575,6 +621,7 @@ class DrivingLocationService : Service() {
                 hudMirrorMode = currentPrefs.hudMirrorMode,
                 voiceAlerts = currentPrefs.voiceAlerts,
                 popupEnabled = currentPrefs.popupEnabled,
+                isGpsEnabled = isLocationServicesEnabled(this@DrivingLocationService),
                 statusMessage = status,
                 gpsAccuracyMeters = if (location?.hasAccuracy() == true) location.accuracy else prev.gpsAccuracyMeters,
                 bearingDegrees = if (location?.hasBearing() == true) location.bearing else prev.bearingDegrees,
@@ -821,7 +868,7 @@ class DrivingLocationService : Service() {
         }
     }
 
-    private fun stopTracking() {
+    private fun stopTracking(reason: String = "Ready") {
         flushActiveOverspeedEpisode()
         runCatching { overlayPopupManager.hide() }
         runCatching { fusedLocationClient.removeLocationUpdates(locationCallback) }
@@ -845,14 +892,14 @@ class DrivingLocationService : Service() {
                 isOverspeeding = false,
                 bearingDegrees = null,
                 roadCategory = RoadCategory.UNKNOWN,
-                statusMessage = "Ready",
+                statusMessage = reason,
             )
         }
     }
 
-    private fun stopTrackingAndCleanup() {
-        stopTracking()
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+    private fun stopTrackingAndCleanup(reason: String = "Ready") {
+        stopTracking(reason)
+        runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
         runCatching {
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.cancelAll()
@@ -958,11 +1005,35 @@ class DrivingLocationService : Service() {
             }
         }
 
+        fun isLocationServicesEnabled(context: Context): Boolean {
+            return runCatching {
+                val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+                    ?: return@runCatching false
+                LocationManagerCompat.isLocationEnabled(lm)
+            }.getOrDefault(false)
+        }
+
+        fun syncGpsAvailability(context: Context) {
+            val enabled = isLocationServicesEnabled(context)
+            _hudState.update { prev ->
+                prev.copy(isGpsEnabled = enabled)
+            }
+        }
+
         fun start(context: Context) {
             val intent = Intent(context, DrivingLocationService::class.java).apply {
                 action = ACTION_START
             }
-            ContextCompat.startForegroundService(context, intent)
+            runCatching {
+                ContextCompat.startForegroundService(context, intent)
+            }.onFailure { err ->
+                _hudState.update {
+                    it.copy(
+                        isTracking = false,
+                        statusMessage = err.message ?: "Unable to start HUD",
+                    )
+                }
+            }
         }
 
         fun stop(context: Context) {

@@ -1,5 +1,6 @@
 package com.speedhud.app.ui
 
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
@@ -42,15 +43,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -81,6 +82,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -116,6 +118,7 @@ import com.speedhud.app.data.model.DrivingHudState
 import com.speedhud.app.data.model.OverspeedEvent
 import com.speedhud.app.data.model.RoadCategory
 import com.speedhud.app.data.model.VehicleClass
+import com.speedhud.app.domain.LocationPermissionMode
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -144,10 +147,12 @@ private val ParkedDimGray = Color(0xFF3E4352)
 fun HudScreen(
     state: DrivingHudState,
     overspeedEvents: List<OverspeedEvent>,
-    hasLocationPermission: Boolean,
+    permissionMode: LocationPermissionMode,
     hasOverlayPermission: Boolean,
     onStartClick: () -> Unit,
     onStopClick: () -> Unit,
+    onPreciseUpgradeClick: () -> Unit,
+    onOpenLocationSettingsClick: () -> Unit,
     onVehicleClassChange: (VehicleClass) -> Unit,
     onMirrorToggle: (Boolean) -> Unit,
     onVoiceToggle: (Boolean) -> Unit,
@@ -212,31 +217,15 @@ fun HudScreen(
         val isLandscape = maxWidth > maxHeight
         val availableHeight = maxHeight
 
-        // Subtle VELORA micro-wordmark visible only when controls are shown
-        AnimatedVisibility(
-            visible = controlsVisible && !state.isParked,
-            enter = fadeIn(tween(240)),
-            exit = fadeOut(tween(240)),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(top = if (isLandscape) 8.dp else 14.dp),
-        ) {
-            Text(
-                text = "VELORA",
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 4.sp,
-                color = WordmarkGray,
-            )
-        }
-
-        // Smooth parked vs active driving crossfade
+        // Smooth parked vs active driving crossfade inside cutout-safe area
         Crossfade(
             targetState = state.isParked,
             animationSpec = tween(durationMillis = 500, easing = FastOutSlowInEasing),
             label = "parkedCrossfade",
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .displayCutoutPadding(),
         ) { parked ->
             Box(modifier = Modifier.fillMaxSize()) {
                 if (parked) {
@@ -321,6 +310,7 @@ fun HudScreen(
                                 FlowingRoadContextTile(
                                     state = state,
                                     logCount = overspeedEvents.size,
+                                    onOpenLocationSettingsClick = onOpenLocationSettingsClick,
                                 )
                             }
                         }
@@ -375,6 +365,7 @@ fun HudScreen(
                             FlowingRoadContextTile(
                                 state = state,
                                 logCount = overspeedEvents.size,
+                                onOpenLocationSettingsClick = onOpenLocationSettingsClick,
                             )
                         }
                     }
@@ -382,9 +373,9 @@ fun HudScreen(
             }
         }
 
-        // Sleek Auto-Hiding Bottom Control Dock
+        // Sleek Auto-Hiding Bottom Control Dock + Permission Recovery Banner
         AnimatedVisibility(
-            visible = controlsVisible,
+            visible = controlsVisible || permissionMode != LocationPermissionMode.GRANTED_FINE,
             enter = slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 3 } +
                 fadeIn(tween(260)) +
                 scaleIn(initialScale = 0.96f, animationSpec = tween(260)),
@@ -392,27 +383,43 @@ fun HudScreen(
                 fadeOut(tween(220)),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
+                .safeDrawingPadding()
+                .displayCutoutPadding()
                 .padding(horizontal = 16.dp, vertical = if (isLandscape) 10.dp else 16.dp),
         ) {
-            VeloraControlDock(
-                state = state,
-                isLandscape = isLandscape,
-                hasLocationPermission = hasLocationPermission,
-                hasOverlayPermission = hasOverlayPermission,
-                onInteract = { interactionTick++ },
-                onStartClick = onStartClick,
-                onStopClick = onStopClick,
-                onVehicleClassChange = onVehicleClassChange,
-                onMirrorToggle = onMirrorToggle,
-                onVoiceToggle = onVoiceToggle,
-                onPopupClick = onPopupClick,
-                onLogClick = {
-                    interactionTick++
-                    onOpenLogs()
-                    showLogSheet = true
-                },
-            )
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (permissionMode != LocationPermissionMode.GRANTED_FINE) {
+                    PermissionRecoveryBanner(
+                        permissionMode = permissionMode,
+                        onGrantOrSettingsClick = onStartClick,
+                        onPreciseUpgradeClick = onPreciseUpgradeClick,
+                    )
+                }
+
+                AnimatedVisibility(visible = controlsVisible) {
+                    VeloraControlDock(
+                        state = state,
+                        isLandscape = isLandscape,
+                        permissionMode = permissionMode,
+                        hasOverlayPermission = hasOverlayPermission,
+                        onInteract = { interactionTick++ },
+                        onStartClick = onStartClick,
+                        onStopClick = onStopClick,
+                        onVehicleClassChange = onVehicleClassChange,
+                        onMirrorToggle = onMirrorToggle,
+                        onVoiceToggle = onVoiceToggle,
+                        onPopupClick = onPopupClick,
+                        onLogClick = {
+                            interactionTick++
+                            onOpenLogs()
+                            showLogSheet = true
+                        },
+                    )
+                }
+            }
         }
     }
 
@@ -830,9 +837,12 @@ private enum class RoadStatusTone { IDLE, UNKNOWN_LIMIT, NORMAL, BUFFER_OR_ZONE,
 private fun FlowingRoadContextTile(
     state: DrivingHudState,
     logCount: Int,
+    onOpenLocationSettingsClick: () -> Unit,
 ) {
     val inBuffer = isInToleranceBuffer(state)
+    val gpsOff = !state.isGpsEnabled
     val tone = when {
+        gpsOff -> RoadStatusTone.BUFFER_OR_ZONE
         !state.isTracking -> RoadStatusTone.IDLE
         state.speedLimitKmh == null -> RoadStatusTone.UNKNOWN_LIMIT
         state.isOverspeeding -> RoadStatusTone.OVERSPEED
@@ -840,6 +850,7 @@ private fun FlowingRoadContextTile(
         else -> RoadStatusTone.NORMAL
     }
     val displayLabel = when {
+        gpsOff -> "GPS is Off · Enable Location"
         !state.isTracking -> "Ready · $logCount alerts (3d)"
         state.speedLimitKmh == null -> "${resolveUnknownStreetName(state)} · Limit Unknown"
         else -> resolveRoadHeadline(state)
@@ -848,13 +859,17 @@ private fun FlowingRoadContextTile(
     Surface(
         color = ObsidianSurface,
         shape = RoundedCornerShape(22.dp),
-        border = BorderStroke(1.dp, ObsidianBorder),
-        modifier = Modifier.animateContentSize(
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMediumLow,
-            ),
-        ),
+        border = BorderStroke(1.dp, if (gpsOff) AmberAlert.copy(alpha = 0.55f) else ObsidianBorder),
+        modifier = Modifier
+            .animateContentSize(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+            )
+            .let { mod ->
+                if (gpsOff) mod.clickable { onOpenLocationSettingsClick() } else mod
+            },
     ) {
         AnimatedContent(
             targetState = Triple(state.activeState, displayLabel, tone),
@@ -942,10 +957,80 @@ private fun resolveRoadHeadline(state: DrivingHudState): String {
 }
 
 @Composable
+private fun PermissionRecoveryBanner(
+    permissionMode: LocationPermissionMode,
+    onGrantOrSettingsClick: () -> Unit,
+    onPreciseUpgradeClick: () -> Unit,
+) {
+    val message = when (permissionMode) {
+        LocationPermissionMode.PERMANENTLY_DENIED ->
+            "Location permission is blocked. Enable Precise Location in Settings."
+        LocationPermissionMode.CAN_REQUEST_DIALOG ->
+            "Location permission is needed for live road limits."
+        LocationPermissionMode.GRANTED_COARSE_ONLY ->
+            "Approximate location active. Enable Precise Location for accuracy."
+        LocationPermissionMode.GRANTED_FINE -> return
+    }
+    val ctaLabel = when (permissionMode) {
+        LocationPermissionMode.PERMANENTLY_DENIED -> "Open App Settings"
+        LocationPermissionMode.CAN_REQUEST_DIALOG -> "Grant Location Permission"
+        LocationPermissionMode.GRANTED_COARSE_ONLY -> "Enable Precise Location"
+        LocationPermissionMode.GRANTED_FINE -> return
+    }
+    val isBlocked = permissionMode == LocationPermissionMode.PERMANENTLY_DENIED
+    val accent = if (isBlocked) AlertRed else AmberAlert
+
+    Surface(
+        color = ObsidianSurface.copy(alpha = 0.96f),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+        ) {
+            Text(
+                text = message,
+                fontSize = 12.sp,
+                color = SilverWhite,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Button(
+                onClick = {
+                    if (permissionMode == LocationPermissionMode.GRANTED_COARSE_ONLY) {
+                        onPreciseUpgradeClick()
+                    } else {
+                        onGrantOrSettingsClick()
+                    }
+                },
+                shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = accent,
+                    contentColor = if (isBlocked) Color.White else Color(0xFF0C0D12),
+                ),
+            ) {
+                Text(
+                    text = ctaLabel,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun VeloraControlDock(
     state: DrivingHudState,
     isLandscape: Boolean,
-    hasLocationPermission: Boolean,
+    permissionMode: LocationPermissionMode,
     hasOverlayPermission: Boolean,
     onInteract: () -> Unit,
     onStartClick: () -> Unit,
@@ -981,7 +1066,7 @@ private fun VeloraControlDock(
 
                 StartStopPillButton(
                     isTracking = state.isTracking,
-                    hasLocationPermission = hasLocationPermission,
+                    permissionMode = permissionMode,
                     onClick = {
                         onInteract()
                         if (state.isTracking) onStopClick() else onStartClick()
@@ -1050,7 +1135,7 @@ private fun VeloraControlDock(
                 ) {
                     StartStopPillButton(
                         isTracking = state.isTracking,
-                        hasLocationPermission = hasLocationPermission,
+                        permissionMode = permissionMode,
                         onClick = {
                             onInteract()
                             if (state.isTracking) onStopClick() else onStartClick()
@@ -1227,12 +1312,17 @@ private fun BouncyPillButton(
 @Composable
 private fun StartStopPillButton(
     isTracking: Boolean,
-    hasLocationPermission: Boolean,
+    permissionMode: LocationPermissionMode,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var lastTapElapsedMs by remember { mutableLongStateOf(0L) }
     val bgColor by animateColorAsState(
-        targetValue = if (isTracking) StopCrimson else StartEmerald,
+        targetValue = when {
+            isTracking -> StopCrimson
+            permissionMode == LocationPermissionMode.PERMANENTLY_DENIED -> AmberAlert
+            else -> StartEmerald
+        },
         animationSpec = tween(300, easing = FastOutSlowInEasing),
         label = "startStopBg",
     )
@@ -1242,7 +1332,24 @@ private fun StartStopPillButton(
         label = "startStopContent",
     )
 
-    BouncyPillButton(onClick = onClick, modifier = modifier) { interactionSource, triggerClick ->
+    val idleLabel = when (permissionMode) {
+        LocationPermissionMode.PERMANENTLY_DENIED -> "Open Settings"
+        LocationPermissionMode.CAN_REQUEST_DIALOG -> "Allow GPS"
+        LocationPermissionMode.GRANTED_FINE,
+        LocationPermissionMode.GRANTED_COARSE_ONLY,
+        -> "Start HUD"
+    }
+
+    BouncyPillButton(
+        onClick = {
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastTapElapsedMs >= 400L) {
+                lastTapElapsedMs = now
+                onClick()
+            }
+        },
+        modifier = modifier,
+    ) { interactionSource, triggerClick ->
         Button(
             onClick = triggerClick,
             interactionSource = interactionSource,
@@ -1266,18 +1373,18 @@ private fun StartStopPillButton(
             ) { running ->
                 Icon(
                     imageVector = if (running) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
-                    contentDescription = if (running) "Stop" else if (hasLocationPermission) "Start HUD" else "Start HUD",
+                    contentDescription = if (running) "Stop" else idleLabel,
                     modifier = Modifier.size(16.dp),
                 )
             }
             Spacer(modifier = Modifier.width(3.dp))
             AnimatedContent(
-                targetState = isTracking,
+                targetState = if (isTracking) "Stop" else idleLabel,
                 transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(160)) },
                 label = "startStopLabel",
-            ) { running ->
+            ) { label ->
                 Text(
-                    text = if (running) "Stop" else "Start HUD",
+                    text = label,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,

@@ -155,6 +155,7 @@ data class DrivingHudState(
     val hudMirrorMode: Boolean = false,
     val voiceAlerts: Boolean = true,
     val popupEnabled: Boolean = true,
+    val isGpsEnabled: Boolean = true,
     val statusMessage: String = "Ready to start HUD",
     val gpsAccuracyMeters: Float? = null,
     val bearingDegrees: Float? = null,

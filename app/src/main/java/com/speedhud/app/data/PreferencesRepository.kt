@@ -21,6 +21,7 @@ data class UserHudPreferences(
     val hudMirrorMode: Boolean = false,
     val voiceAlerts: Boolean = true,
     val popupEnabled: Boolean = true,
+    val hasRequestedLocationPermission: Boolean = false,
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -32,6 +33,7 @@ class PreferencesRepository(private val context: Context) {
         val HUD_MIRROR_MODE = booleanPreferencesKey("hud_mirror_mode")
         val VOICE_ALERTS = booleanPreferencesKey("voice_alerts")
         val POPUP_ENABLED = booleanPreferencesKey("popup_enabled")
+        val HAS_REQUESTED_LOCATION_PERMISSION = booleanPreferencesKey("has_requested_location_permission")
     }
 
     val preferencesFlow: Flow<UserHudPreferences> = context.hudDataStore.data.map { prefs ->
@@ -45,6 +47,7 @@ class PreferencesRepository(private val context: Context) {
         val mirror = prefs[Keys.HUD_MIRROR_MODE] ?: false
         val voice = prefs[Keys.VOICE_ALERTS] ?: true
         val popup = prefs[Keys.POPUP_ENABLED] ?: true
+        val requestedLocation = prefs[Keys.HAS_REQUESTED_LOCATION_PERMISSION] ?: false
         UserHudPreferences(
             vehicleClass = vehicle,
             regionPreference = region,
@@ -52,6 +55,7 @@ class PreferencesRepository(private val context: Context) {
             hudMirrorMode = mirror,
             voiceAlerts = voice,
             popupEnabled = popup,
+            hasRequestedLocationPermission = requestedLocation,
         )
     }
 
@@ -77,5 +81,9 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setPopupEnabled(enabled: Boolean) {
         context.hudDataStore.edit { it[Keys.POPUP_ENABLED] = enabled }
+    }
+
+    suspend fun setHasRequestedLocationPermission(requested: Boolean) {
+        context.hudDataStore.edit { it[Keys.HAS_REQUESTED_LOCATION_PERMISSION] = requested }
     }
 }

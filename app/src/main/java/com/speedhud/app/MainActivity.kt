@@ -23,12 +23,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.speedhud.app.data.PreferencesRepository
 import com.speedhud.app.data.RulesRepository
+import com.speedhud.app.domain.LocationPermissionAction
+import com.speedhud.app.domain.LocationPermissionPolicy
 import com.speedhud.app.domain.SpeedLimitEngine
 import com.speedhud.app.service.DrivingLocationService
 import com.speedhud.app.ui.HudScreen
@@ -39,6 +42,9 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var preferencesRepository: PreferencesRepository
     private lateinit var engine: SpeedLimitEngine
+    private var hasFineLocationState = mutableStateOf(false)
+    private var hasCoarseLocationState = mutableStateOf(false)
+    private var shouldShowRationaleState = mutableStateOf(false)
     private var overlayPermissionState = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -49,7 +55,7 @@ class MainActivity : ComponentActivity() {
         preferencesRepository = PreferencesRepository(applicationContext)
         val rules = RulesRepository(applicationContext).loadRules()
         engine = SpeedLimitEngine(rules)
-        overlayPermissionState.value = Settings.canDrawOverlays(this)
+        refreshRuntimePermissionsAndGps()
         maybeDispatchDebugSim(intent)
 
         setContent {
@@ -64,10 +70,18 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            var hasLocationPermission by remember {
-                mutableStateOf(checkLocationPermission())
-            }
+            val hasFineLocation by hasFineLocationState
+            val hasCoarseLocation by hasCoarseLocationState
+            val shouldShowRationale by shouldShowRationaleState
             val hasOverlayPermission by overlayPermissionState
+            val hasRequestedBefore = prefs?.hasRequestedLocationPermission ?: false
+
+            val permissionMode = LocationPermissionPolicy.evaluateMode(
+                hasFineLocation = hasFineLocation,
+                hasCoarseLocation = hasCoarseLocation,
+                hasRequestedBefore = hasRequestedBefore,
+                shouldShowRationale = shouldShowRationale,
+            )
 
             LaunchedEffect(prefs) {
                 prefs?.let { DrivingLocationService.syncPreferencesPreview(it, engine) }
@@ -76,10 +90,15 @@ class MainActivity : ComponentActivity() {
             val permissionLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestMultiplePermissions(),
             ) { results ->
-                val fineGranted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true
-                val coarseGranted = results[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-                hasLocationPermission = fineGranted || coarseGranted || checkLocationPermission()
-                if (hasLocationPermission) {
+                scope.launch {
+                    preferencesRepository.setHasRequestedLocationPermission(true)
+                }
+                val fineGranted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+                    checkPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                val coarseGranted = results[Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
+                    checkPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
+                refreshRuntimePermissionsAndGps()
+                if (fineGranted || coarseGranted) {
                     DrivingLocationService.start(this@MainActivity)
                 }
             }
@@ -88,18 +107,53 @@ class MainActivity : ComponentActivity() {
                 HudScreen(
                     state = hudState,
                     overspeedEvents = overspeedEvents,
-                    hasLocationPermission = hasLocationPermission,
+                    permissionMode = permissionMode,
                     hasOverlayPermission = hasOverlayPermission,
                     onStartClick = {
-                        hasLocationPermission = checkLocationPermission()
-                        if (hasLocationPermission) {
-                            DrivingLocationService.start(this@MainActivity)
-                        } else {
-                            permissionLauncher.launch(requiredPermissions())
+                        refreshRuntimePermissionsAndGps()
+                        val currentMode = LocationPermissionPolicy.evaluateMode(
+                            hasFineLocation = hasFineLocationState.value,
+                            hasCoarseLocation = hasCoarseLocationState.value,
+                            hasRequestedBefore = prefs?.hasRequestedLocationPermission ?: false,
+                            shouldShowRationale = shouldShowRationaleState.value,
+                        )
+                        when (LocationPermissionPolicy.resolveStartAction(currentMode)) {
+                            LocationPermissionAction.START_TRACKING -> {
+                                DrivingLocationService.start(this@MainActivity)
+                            }
+                            LocationPermissionAction.REQUEST_DIALOG -> {
+                                scope.launch {
+                                    preferencesRepository.setHasRequestedLocationPermission(true)
+                                }
+                                permissionLauncher.launch(requiredPermissions())
+                            }
+                            LocationPermissionAction.OPEN_APP_SETTINGS -> {
+                                openAppSettings()
+                            }
                         }
                     },
                     onStopClick = {
                         DrivingLocationService.stop(this@MainActivity)
+                    },
+                    onPreciseUpgradeClick = {
+                        refreshRuntimePermissionsAndGps()
+                        val upgradeAction = LocationPermissionPolicy.resolvePreciseUpgradeAction(
+                            hasRequestedBefore = prefs?.hasRequestedLocationPermission ?: false,
+                            shouldShowRationale = shouldShowRationaleState.value,
+                        )
+                        when (upgradeAction) {
+                            LocationPermissionAction.REQUEST_DIALOG -> {
+                                scope.launch {
+                                    preferencesRepository.setHasRequestedLocationPermission(true)
+                                }
+                                permissionLauncher.launch(requiredPermissions())
+                            }
+                            LocationPermissionAction.OPEN_APP_SETTINGS -> openAppSettings()
+                            LocationPermissionAction.START_TRACKING -> Unit
+                        }
+                    },
+                    onOpenLocationSettingsClick = {
+                        openLocationSettings()
                     },
                     onVehicleClassChange = { vc ->
                         scope.launch { preferencesRepository.setVehicleClass(vc) }
@@ -145,7 +199,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        overlayPermissionState.value = Settings.canDrawOverlays(this)
+        refreshRuntimePermissionsAndGps()
     }
 
     override fun onStop() {
@@ -198,16 +252,32 @@ class MainActivity : ComponentActivity() {
         controller.hide(WindowInsetsCompat.Type.systemBars())
     }
 
-    private fun checkLocationPermission(): Boolean {
-        val fine = ContextCompat.checkSelfPermission(
+    private fun refreshRuntimePermissionsAndGps() {
+        hasFineLocationState.value = checkPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+        hasCoarseLocationState.value = checkPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
+        overlayPermissionState.value = Settings.canDrawOverlays(this)
+        shouldShowRationaleState.value = ActivityCompat.shouldShowRequestPermissionRationale(
             this,
             Manifest.permission.ACCESS_FINE_LOCATION,
-        ) == PackageManager.PERMISSION_GRANTED
-        val coarse = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.ACCESS_COARSE_LOCATION,
-        ) == PackageManager.PERMISSION_GRANTED
-        return fine || coarse
+        )
+        DrivingLocationService.syncGpsAvailability(applicationContext)
+    }
+
+    private fun openAppSettings() {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", packageName, null),
+        )
+        runCatching { startActivity(intent) }
+    }
+
+    private fun openLocationSettings() {
+        val intent = Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+        runCatching { startActivity(intent) }
+    }
+
+    private fun checkPermission(permission: String): Boolean {
+        return ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
     }
 
     private fun requiredPermissions(): Array<String> {

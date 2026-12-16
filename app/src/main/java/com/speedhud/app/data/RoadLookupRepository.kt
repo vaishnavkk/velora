@@ -153,6 +153,9 @@ class OverpassRoadLookupRepository(
                     if (raw.isNotBlank()) {
                         memoryCache = json.decodeFromString(CorridorCacheSnapshot.serializer(), raw)
                     }
+                }.onFailure {
+                    memoryCache = null
+                    runCatching { file.delete() }
                 }
             }
         }

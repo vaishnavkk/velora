@@ -114,6 +114,10 @@ class OverlayPopupManager(private val context: Context) {
                 .setDuration(220L)
                 .setInterpolator(DecelerateInterpolator())
                 .start()
+        }.onFailure {
+            popupView = null
+            layoutParams = null
+            isHiding = false
         }
     }
 
@@ -189,9 +193,21 @@ class OverlayPopupManager(private val context: Context) {
                         dragging = true
                     }
                     if (dragging) {
+                        if (!Settings.canDrawOverlays(context)) {
+                            hide()
+                            return@OnTouchListener true
+                        }
                         params.x = initialX + dx.toInt()
                         params.y = initialY + dy.toInt()
-                        runCatching { windowManager.updateViewLayout(view, params) }
+                        try {
+                            windowManager.updateViewLayout(view, params)
+                        } catch (_: SecurityException) {
+                            hide()
+                        } catch (_: WindowManager.BadTokenException) {
+                            hide()
+                        } catch (_: Throwable) {
+                            hide()
+                        }
                     }
                     true
                 }
@@ -226,8 +242,20 @@ class OverlayPopupManager(private val context: Context) {
                 interpolator = DecelerateInterpolator()
                 addUpdateListener { anim ->
                     if (popupView === view && view.isAttachedToWindow) {
+                        if (!Settings.canDrawOverlays(context)) {
+                            hide()
+                            return@addUpdateListener
+                        }
                         params.x = anim.animatedValue as Int
-                        runCatching { windowManager.updateViewLayout(view, params) }
+                        try {
+                            windowManager.updateViewLayout(view, params)
+                        } catch (_: SecurityException) {
+                            hide()
+                        } catch (_: WindowManager.BadTokenException) {
+                            hide()
+                        } catch (_: Throwable) {
+                            hide()
+                        }
                     }
                 }
                 start()
