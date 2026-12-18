@@ -89,7 +89,7 @@ class DrivingLocationService : Service() {
     private var lastSpeedLocation: Location? = null
     private var lookupJob: Job? = null
     private var offlineRoadRepo: OfflineSqliteRoadRepository? = null
-    private var cachedRoadContext: OsmRoadContext? = null
+    private var lastOsmRoadContext: OsmRoadContext? = null
     private var lastLookupFailed: Boolean = false
     private var currentLiveSpeedKmh: Int = 0
     private var isLocationUpdatesActive: Boolean = false
@@ -223,7 +223,7 @@ class DrivingLocationService : Service() {
         val wasTracking = _hudState.value.isTracking
         parkedTracker.reset()
         if (!wasTracking) {
-            cachedRoadContext = null
+            lastOsmRoadContext = null
             lastLocation = null
             lastSpeedLocation = null
             lastLookupFailed = false
@@ -298,7 +298,7 @@ class DrivingLocationService : Service() {
         lookupJob = null
         runCatching { offlineRoadRepo?.close() }
         offlineRoadRepo = null
-        cachedRoadContext = null
+        lastOsmRoadContext = null
         lastLocation = null
         lastSpeedLocation = null
         currentLiveSpeedKmh = 0
@@ -351,8 +351,20 @@ class DrivingLocationService : Service() {
     private fun observePreferences() {
         serviceScope.launch {
             preferencesRepository.preferencesFlow.collect { prefs ->
+                val vehicleChanged = prefs.vehicleClass != currentPrefs.vehicleClass
                 currentPrefs = prefs
-                recomputeHudState(lastLocation, cachedRoadContext, null)
+                recomputeHudState(
+                    location = lastLocation,
+                    roadInfo = lastOsmRoadContext,
+                    lookupError = null,
+                    retainPreviousLimitOnError = lastLookupFailed && lastOsmRoadContext == null,
+                )
+                if (vehicleChanged) {
+                    Log.d(
+                        "VeloraMode",
+                        "Vehicle mode switched to ${prefs.vehicleClass}, limit=${_hudState.value.speedLimitKmh}",
+                    )
+                }
                 syncOverlayPopup()
             }
         }
@@ -435,7 +447,7 @@ class DrivingLocationService : Service() {
 
         recomputeHudState(
             location = location,
-            roadInfo = cachedRoadContext,
+            roadInfo = lastOsmRoadContext,
             lookupError = if (lastLookupFailed) "Network unavailable" else null,
             retainPreviousLimitOnError = lastLookupFailed,
         )
@@ -486,14 +498,14 @@ class DrivingLocationService : Service() {
                     lastLookupFailed = false
                     val evalLocation = lastLocation ?: location
                     val debouncedRoad = applyRoadDebounce(evalLocation, roadContext)
-                    cachedRoadContext = debouncedRoad
+                    lastOsmRoadContext = debouncedRoad
                     recomputeHudState(lastLocation, debouncedRoad, null, retainPreviousLimitOnError = false)
                     syncOverlayPopup()
                 }.onFailure { err ->
                     lastLookupFailed = true
                     recomputeHudState(
                         location = lastLocation,
-                        roadInfo = cachedRoadContext,
+                        roadInfo = lastOsmRoadContext,
                         lookupError = err.message ?: "Lookup error",
                         retainPreviousLimitOnError = true,
                     )
@@ -931,7 +943,7 @@ class DrivingLocationService : Service() {
         isLocationUpdatesActive = false
         lookupJob?.cancel()
         lookupJob = null
-        cachedRoadContext = null
+        lastOsmRoadContext = null
         lastLocation = null
         lastSpeedLocation = null
         lastLookupFailed = false

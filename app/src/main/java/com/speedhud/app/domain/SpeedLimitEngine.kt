@@ -116,67 +116,144 @@ class SpeedLimitEngine(
             )
         }
 
-        // 2. explicitMaxSpeedKmh (if 15..120) -> minOf(explicitMaxSpeedKmh, vehicleLimits.statewideCap)
-        val explicitMax = road.postedMaxSpeedKmh?.takeIf { it in 15..120 }
-        if (explicitMax != null) {
-            val capped = minOf(explicitMax, vehicleLimits.statewideCap)
-            return SpeedLimitResult(
-                limitKmh = capped,
-                alertThresholdKmh = computeAlertThreshold(capped, useToleranceBuffer, tolerancePercent),
-                isSpecialZone = hasZoneAlert,
-                activeZoneAlert = activeZoneAlert,
-                state = state,
-                vehicleClass = vehicleClass,
-                roadCategory = if (isClassifiedRoad(road)) classifyMatrix(road).first else RoadCategory.OTHER_ROAD,
-                roadName = roadLabel,
-                roadRef = road.roadRef,
-                reason = "Posted maxspeed ($capped km/h)",
-                isPostedOverride = true,
-                isConfirmedGeometry = true,
-            )
-        }
-
-        // Do not guess high limits on unclassified, residential, service, living_street, or track roads
-        // unless covered by a city override or explicit OSM maxspeed above.
-        if (!isClassifiedRoad(road)) {
-            return SpeedLimitResult(
-                limitKmh = null,
-                alertThresholdKmh = null,
-                isSpecialZone = hasZoneAlert,
-                activeZoneAlert = activeZoneAlert,
-                state = state,
-                vehicleClass = vehicleClass,
-                roadCategory = RoadCategory.UNKNOWN,
-                roadName = roadLabel,
-                roadRef = road.roadRef,
-                reason = "Limit unknown",
-                isPostedOverride = false,
-                isConfirmedGeometry = false,
-            )
-        }
-
-        // 3. isMunicipalLimit == true on non-expressway city/municipal roads -> vehicleLimits.cityLimit
-        // Divided 4+/6+ lane NH corridors (bypasses/flyovers) retain NH limits unless explicitly maxspeed-tagged.
         val (matrixCategory, confirmedGeometry) = classifyMatrix(road)
         val isDividedNhCorridor = matrixCategory == RoadCategory.NH_FOUR_LANE_DIVIDED ||
             matrixCategory == RoadCategory.NH_SIX_LANE_DIVIDED
 
-        if (road.isMunicipalLimit && !isDividedNhCorridor) {
-            val cityLimit = vehicleLimits.cityLimit
-            return SpeedLimitResult(
-                limitKmh = cityLimit,
-                alertThresholdKmh = computeAlertThreshold(cityLimit, useToleranceBuffer, tolerancePercent),
-                isSpecialZone = hasZoneAlert,
-                activeZoneAlert = activeZoneAlert,
-                state = state,
-                vehicleClass = vehicleClass,
-                roadCategory = RoadCategory.CITY_LIMIT,
-                roadName = roadLabel,
-                roadRef = road.roadRef,
-                reason = "${state.displayName}: Municipal / City limit",
-                isPostedOverride = false,
-                isConfirmedGeometry = true,
-            )
+        if (state == StateCode.KL) {
+            // Do not guess limits on unclassified, residential, service, living_street, or track roads
+            // unless covered by a local slow-zone OSM maxspeed (15..40 km/h).
+            if (!isClassifiedRoad(road)) {
+                val localSlowMax = road.postedMaxSpeedKmh?.takeIf { it in 15..40 }
+                if (localSlowMax != null) {
+                    val capped = minOf(localSlowMax, vehicleLimits.statewideCap)
+                    return SpeedLimitResult(
+                        limitKmh = capped,
+                        alertThresholdKmh = computeAlertThreshold(capped, useToleranceBuffer, tolerancePercent),
+                        isSpecialZone = hasZoneAlert,
+                        activeZoneAlert = activeZoneAlert,
+                        state = state,
+                        vehicleClass = vehicleClass,
+                        roadCategory = RoadCategory.OTHER_ROAD,
+                        roadName = roadLabel,
+                        roadRef = road.roadRef,
+                        reason = "Local slow zone ($capped km/h)",
+                        isPostedOverride = true,
+                        isConfirmedGeometry = true,
+                    )
+                }
+                return SpeedLimitResult(
+                    limitKmh = null,
+                    alertThresholdKmh = null,
+                    isSpecialZone = hasZoneAlert,
+                    activeZoneAlert = activeZoneAlert,
+                    state = state,
+                    vehicleClass = vehicleClass,
+                    roadCategory = RoadCategory.UNKNOWN,
+                    roadName = roadLabel,
+                    roadRef = road.roadRef,
+                    reason = "Limit unknown",
+                    isPostedOverride = false,
+                    isConfirmedGeometry = false,
+                )
+            }
+
+            // KL 1. City / Municipal limit (50) — divided 4+/6+ lane NH corridors retain NH limit
+            if (road.isMunicipalLimit && !isDividedNhCorridor) {
+                val cityLimit = vehicleLimits.cityLimit
+                return SpeedLimitResult(
+                    limitKmh = cityLimit,
+                    alertThresholdKmh = computeAlertThreshold(cityLimit, useToleranceBuffer, tolerancePercent),
+                    isSpecialZone = hasZoneAlert,
+                    activeZoneAlert = activeZoneAlert,
+                    state = state,
+                    vehicleClass = vehicleClass,
+                    roadCategory = RoadCategory.CITY_LIMIT,
+                    roadName = roadLabel,
+                    roadRef = road.roadRef,
+                    reason = "${state.displayName}: Municipal / City limit",
+                    isPostedOverride = false,
+                    isConfirmedGeometry = true,
+                )
+            }
+
+            // KL 2. Explicit local hazard/slow-zone OSM maxspeed ONLY if 15..40 (never let outdated 50..110 tags override KL MVD Gazette)
+            val klLocalSlowMax = road.postedMaxSpeedKmh?.takeIf { it in 15..40 }
+            if (klLocalSlowMax != null) {
+                val capped = minOf(klLocalSlowMax, vehicleLimits.statewideCap)
+                return SpeedLimitResult(
+                    limitKmh = capped,
+                    alertThresholdKmh = computeAlertThreshold(capped, useToleranceBuffer, tolerancePercent),
+                    isSpecialZone = hasZoneAlert,
+                    activeZoneAlert = activeZoneAlert,
+                    state = state,
+                    vehicleClass = vehicleClass,
+                    roadCategory = matrixCategory,
+                    roadName = roadLabel,
+                    roadRef = road.roadRef,
+                    reason = "Local hazard / slow zone ($capped km/h)",
+                    isPostedOverride = true,
+                    isConfirmedGeometry = true,
+                )
+            }
+        } else {
+            // 1. explicitMaxSpeedKmh (if 15..120) -> minOf(explicitMaxSpeedKmh, vehicleLimits.statewideCap)
+            val explicitMax = road.postedMaxSpeedKmh?.takeIf { it in 15..120 }
+            if (explicitMax != null) {
+                val capped = minOf(explicitMax, vehicleLimits.statewideCap)
+                return SpeedLimitResult(
+                    limitKmh = capped,
+                    alertThresholdKmh = computeAlertThreshold(capped, useToleranceBuffer, tolerancePercent),
+                    isSpecialZone = hasZoneAlert,
+                    activeZoneAlert = activeZoneAlert,
+                    state = state,
+                    vehicleClass = vehicleClass,
+                    roadCategory = if (isClassifiedRoad(road)) matrixCategory else RoadCategory.OTHER_ROAD,
+                    roadName = roadLabel,
+                    roadRef = road.roadRef,
+                    reason = "Posted maxspeed ($capped km/h)",
+                    isPostedOverride = true,
+                    isConfirmedGeometry = true,
+                )
+            }
+
+            // Do not guess high limits on unclassified, residential, service, living_street, or track roads
+            // unless covered by a city override or explicit OSM maxspeed above.
+            if (!isClassifiedRoad(road)) {
+                return SpeedLimitResult(
+                    limitKmh = null,
+                    alertThresholdKmh = null,
+                    isSpecialZone = hasZoneAlert,
+                    activeZoneAlert = activeZoneAlert,
+                    state = state,
+                    vehicleClass = vehicleClass,
+                    roadCategory = RoadCategory.UNKNOWN,
+                    roadName = roadLabel,
+                    roadRef = road.roadRef,
+                    reason = "Limit unknown",
+                    isPostedOverride = false,
+                    isConfirmedGeometry = false,
+                )
+            }
+
+            // 2. isMunicipalLimit == true on non-expressway city/municipal roads -> vehicleLimits.cityLimit
+            if (road.isMunicipalLimit && !isDividedNhCorridor) {
+                val cityLimit = vehicleLimits.cityLimit
+                return SpeedLimitResult(
+                    limitKmh = cityLimit,
+                    alertThresholdKmh = computeAlertThreshold(cityLimit, useToleranceBuffer, tolerancePercent),
+                    isSpecialZone = hasZoneAlert,
+                    activeZoneAlert = activeZoneAlert,
+                    state = state,
+                    vehicleClass = vehicleClass,
+                    roadCategory = RoadCategory.CITY_LIMIT,
+                    roadName = roadLabel,
+                    roadRef = road.roadRef,
+                    reason = "${state.displayName}: Municipal / City limit",
+                    isPostedOverride = false,
+                    isConfirmedGeometry = true,
+                )
+            }
         }
 
         // 4. Classified road matrix

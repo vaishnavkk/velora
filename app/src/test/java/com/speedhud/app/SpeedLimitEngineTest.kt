@@ -294,6 +294,32 @@ class SpeedLimitEngineTest {
     }
 
     @Test
+    fun keralaOfficialMvdTableOverridesOutdatedOsmMaxspeedOnSh52AndAllowsLocalSlowZones() {
+        val sh52Outdated60 = OsmRoadContext(
+            roadName = "Palghat-Ottapalam-Shornur Road",
+            roadRef = "SH 52",
+            highwayTag = "primary",
+            roadType = RoadType.SH,
+            totalLanes = 2,
+            isDivided = false,
+            isMunicipalLimit = false,
+            postedMaxSpeedKmh = 60,
+        )
+
+        // Outdated OSM maxspeed=60 must NOT override Kerala MVD Gazette SH limit (80 Car / 60 Bike)
+        assertEquals(80, engine.resolve(sh52Outdated60, StateCode.KL, VehicleClass.M1_CAR).limitKmh)
+        assertEquals(60, engine.resolve(sh52Outdated60, StateCode.KL, VehicleClass.TWO_WHEELER).limitKmh)
+
+        // Local slow zone (15..40 km/h) such as a narrow bridge or hairpin still applies when non-municipal
+        val localBridge30 = sh52Outdated60.copy(postedMaxSpeedKmh = 30)
+        assertEquals(30, engine.resolve(localBridge30, StateCode.KL, VehicleClass.M1_CAR).limitKmh)
+
+        // Municipal limit (50 km/h) takes top KL road priority over outdated/slow tags on SH
+        val municipalSh52 = localBridge30.copy(isMunicipalLimit = true)
+        assertEquals(50, engine.resolve(municipalSh52, StateCode.KL, VehicleClass.M1_CAR).limitKmh)
+    }
+
+    @Test
     fun keralaLocalUnclassifiedAndResidentialRoadsWithoutMaxspeedReturnNull() {
         val unclassified = OsmRoadContext(
             roadName = "Panchayat Pocket Road",
