@@ -13,6 +13,7 @@ import java.util.Locale
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -405,5 +406,202 @@ class ParkedStateTracker(
             val c = 2 * atan2(sqrt(a), sqrt(1 - a))
             return r * c
         }
+    }
+}
+
+data class SpeedFixSample(
+    val latitude: Double,
+    val longitude: Double,
+    val timeMs: Long,
+    val hasSpeed: Boolean,
+    val speedMps: Float,
+    val hasAccuracy: Boolean,
+    val accuracyMeters: Float,
+)
+
+data class SpeedFixEvaluation(
+    val acceptedForSpeed: Boolean,
+    val acceptedForRoadMatching: Boolean,
+    val speedKmh: Int,
+    val isTeleportSpike: Boolean,
+)
+
+/**
+ * Computes sanitized live speed in km/h from GPS fixes, falling back to displacement / deltaTime
+ * when Doppler speed is unavailable (e.g., indoor/metro/flyover fixes), clamping < 2 km/h to 0,
+ * and discarding impossible > 200 km/h teleport spikes.
+ */
+class LiveSpeedProcessor(
+    private val maxSpeedAccuracyMeters: Float = MAX_SPEED_ACCURACY_METERS,
+    private val maxRoadAccuracyMeters: Float = MAX_ROAD_ACCURACY_METERS,
+    private val maxReasonableSpeedKmh: Int = MAX_REASONABLE_SPEED_KMH,
+) {
+    private var previousFix: SpeedFixSample? = null
+
+    var currentSpeedKmh: Int = 0
+        private set
+
+    fun process(
+        fix: SpeedFixSample,
+        distanceFromPreviousMeters: Double? = null,
+    ): SpeedFixEvaluation {
+        if (fix.hasAccuracy && fix.accuracyMeters > maxSpeedAccuracyMeters) {
+            return SpeedFixEvaluation(
+                acceptedForSpeed = false,
+                acceptedForRoadMatching = false,
+                speedKmh = currentSpeedKmh,
+                isTeleportSpike = false,
+            )
+        }
+
+        val canMatchRoad = !fix.hasAccuracy || fix.accuracyMeters <= maxRoadAccuracyMeters
+        val prev = previousFix
+
+        val rawCandidateKmh: Int? = if (fix.hasSpeed && fix.speedMps > 0f) {
+            (fix.speedMps * 3.6f).roundToInt()
+        } else if (prev != null) {
+            val deltaSec = (fix.timeMs - prev.timeMs) / 1000.0
+            if (deltaSec in MIN_FALLBACK_DELTA_SEC..MAX_FALLBACK_DELTA_SEC) {
+                val distMeters = distanceFromPreviousMeters
+                    ?: ParkedStateTracker.haversineMeters(
+                        prev.latitude,
+                        prev.longitude,
+                        fix.latitude,
+                        fix.longitude,
+                    )
+                (distMeters / deltaSec * 3.6).roundToInt()
+            } else if (fix.hasSpeed && fix.speedMps == 0f) {
+                0
+            } else {
+                null
+            }
+        } else if (fix.hasSpeed && fix.speedMps == 0f) {
+            0
+        } else {
+            null
+        }
+
+        if (rawCandidateKmh != null && rawCandidateKmh > maxReasonableSpeedKmh) {
+            return SpeedFixEvaluation(
+                acceptedForSpeed = false,
+                acceptedForRoadMatching = false,
+                speedKmh = currentSpeedKmh,
+                isTeleportSpike = true,
+            )
+        }
+
+        val sanitizedSpeed = when {
+            rawCandidateKmh == null -> currentSpeedKmh
+            rawCandidateKmh < MIN_DISPLAY_SPEED_KMH -> 0
+            else -> rawCandidateKmh
+        }
+
+        previousFix = fix
+        currentSpeedKmh = sanitizedSpeed
+
+        return SpeedFixEvaluation(
+            acceptedForSpeed = true,
+            acceptedForRoadMatching = canMatchRoad,
+            speedKmh = sanitizedSpeed,
+            isTeleportSpike = false,
+        )
+    }
+
+    fun reset() {
+        previousFix = null
+        currentSpeedKmh = 0
+    }
+
+    companion object {
+        const val MAX_SPEED_ACCURACY_METERS = 100f
+        const val MAX_ROAD_ACCURACY_METERS = 45f
+        const val MAX_REASONABLE_SPEED_KMH = 200
+        const val MIN_DISPLAY_SPEED_KMH = 2
+        const val MIN_FALLBACK_DELTA_SEC = 0.3
+        const val MAX_FALLBACK_DELTA_SEC = 10.0
+    }
+}
+
+/**
+ * Requires 2 consecutive matching road observations before switching the active road/speed limit,
+ * preventing single stray GPS points from flickering the HUD.
+ */
+class RoadChangeDebouncer(
+    private val requiredConsecutiveFixes: Int = DEFAULT_REQUIRED_FIXES,
+) {
+    private var hasInitialized: Boolean = false
+    private var activeRoad: OsmRoadContext? = null
+    private var activeKey: String? = null
+    private var pendingKey: String? = null
+    private var pendingCount: Int = 0
+
+    fun onRoadObserved(
+        road: OsmRoadContext?,
+        resolution: SpeedLimitResult,
+    ): OsmRoadContext? {
+        val candidateKey = buildCandidateKey(road, resolution)
+        if (!hasInitialized) {
+            hasInitialized = true
+            activeRoad = road
+            activeKey = candidateKey
+            pendingKey = null
+            pendingCount = 0
+            return activeRoad
+        }
+
+        if (candidateKey == activeKey) {
+            activeRoad = road
+            pendingKey = null
+            pendingCount = 0
+            return activeRoad
+        }
+
+        if (candidateKey == pendingKey) {
+            pendingCount++
+        } else {
+            pendingKey = candidateKey
+            pendingCount = 1
+        }
+
+        if (pendingCount >= requiredConsecutiveFixes) {
+            activeRoad = road
+            activeKey = candidateKey
+            pendingKey = null
+            pendingCount = 0
+        }
+
+        return activeRoad
+    }
+
+    fun reset() {
+        hasInitialized = false
+        activeRoad = null
+        activeKey = null
+        pendingKey = null
+        pendingCount = 0
+    }
+
+    private fun buildCandidateKey(
+        road: OsmRoadContext?,
+        resolution: SpeedLimitResult,
+    ): String {
+        val limit = resolution.limitKmh
+        return when {
+            limit == null -> KEY_NULL_LIMIT
+            resolution.isSpecialZone -> "ZONE:$limit"
+            else -> {
+                val idPart = road?.roadRef
+                    ?.replace(" ", "")
+                    ?.uppercase(Locale.US)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: resolution.roadName.trim().lowercase(Locale.US)
+                "LIMIT:$limit:${resolution.roadCategory.name}:$idPart"
+            }
+        }
+    }
+
+    companion object {
+        const val DEFAULT_REQUIRED_FIXES = 2
+        private const val KEY_NULL_LIMIT = "NULL_LIMIT"
     }
 }

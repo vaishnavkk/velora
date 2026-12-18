@@ -5,7 +5,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -18,13 +17,11 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -53,6 +50,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -104,6 +102,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -215,7 +214,9 @@ fun HudScreen(
             },
     ) {
         val isLandscape = maxWidth > maxHeight
+        val availableWidth = maxWidth
         val availableHeight = maxHeight
+        val density = LocalDensity.current
 
         // Smooth parked vs active driving crossfade inside cutout-safe area
         Crossfade(
@@ -240,128 +241,126 @@ fun HudScreen(
                             .offset { burnInOffset },
                     )
                 } else {
-                    val hasKnownLimit = state.isTracking && state.speedLimitKmh != null
-                    val speedFontSp by animateFloatAsState(
-                        targetValue = when {
-                            hasKnownLimit -> 44f
-                            isLandscape -> 72f
-                            else -> 88f
-                        },
-                        animationSpec = spring(
-                            dampingRatio = 0.85f,
-                            stiffness = Spring.StiffnessMediumLow,
-                        ),
-                        label = "liveSpeedFontSp",
+                    val hasLimit = state.isTracking && state.speedLimitKmh != null
+                    val progress by animateFloatAsState(
+                        targetValue = if (hasLimit) 1f else 0f,
+                        animationSpec = spring(dampingRatio = 0.88f, stiffness = 320f),
+                        label = "hudModeTransition",
                     )
 
-                    if (isLandscape) {
-                        val ringSize = (availableHeight * 0.58f).coerceIn(176.dp, 224.dp)
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .offset { burnInOffset }
-                                .fillMaxWidth()
-                                .padding(horizontal = 36.dp)
-                                .animateContentSize(),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            AnimatedVisibility(
-                                visible = hasKnownLimit,
-                                enter = fadeIn(tween(260)) +
-                                    scaleIn(
-                                        initialScale = 0.85f,
-                                        animationSpec = spring(
-                                            dampingRatio = 0.85f,
-                                            stiffness = Spring.StiffnessMediumLow,
-                                        ),
-                                    ) +
-                                    expandVertically(expandFrom = Alignment.CenterVertically),
-                                exit = fadeOut(tween(200)) +
-                                    scaleOut(targetScale = 0.85f) +
-                                    shrinkVertically(shrinkTowards = Alignment.CenterVertically),
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    VeloraSpeedGauge(
-                                        state = state,
-                                        gaugeSize = ringSize,
-                                        limitFontSize = 76.sp,
-                                    )
-                                    Spacer(modifier = Modifier.width(36.dp))
-                                }
-                            }
-
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f, fill = false)
-                                    .animateContentSize(),
-                                horizontalAlignment = if (hasKnownLimit) Alignment.Start else Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                            ) {
-                                LiveSpeedReadout(
-                                    currentSpeedKmh = if (state.isTracking) state.currentSpeedKmh else 0,
-                                    speedFontSize = speedFontSp.sp,
-                                    stackedUnit = !hasKnownLimit,
-                                    alignCenter = !hasKnownLimit,
-                                )
-
-                                Spacer(modifier = Modifier.height(14.dp))
-
-                                FlowingRoadContextTile(
-                                    state = state,
-                                    logCount = overspeedEvents.size,
-                                    onOpenLocationSettingsClick = onOpenLocationSettingsClick,
-                                )
-                            }
-                        }
+                    val ringSize = if (isLandscape) {
+                        (availableHeight * 0.56f).coerceIn(160.dp, 212.dp)
                     } else {
-                        Column(
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .offset { burnInOffset }
-                                .padding(horizontal = 20.dp)
-                                .animateContentSize(
-                                    animationSpec = spring(
-                                        dampingRatio = 0.85f,
-                                        stiffness = Spring.StiffnessMediumLow,
-                                    ),
-                                ),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            AnimatedVisibility(
-                                visible = hasKnownLimit,
-                                enter = fadeIn(tween(260)) +
-                                    scaleIn(
-                                        initialScale = 0.85f,
-                                        animationSpec = spring(
-                                            dampingRatio = 0.85f,
-                                            stiffness = Spring.StiffnessMediumLow,
-                                        ),
-                                    ) +
-                                    expandVertically(expandFrom = Alignment.CenterVertically),
-                                exit = fadeOut(tween(200)) +
-                                    scaleOut(targetScale = 0.85f) +
-                                    shrinkVertically(shrinkTowards = Alignment.CenterVertically),
-                            ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    VeloraSpeedGauge(
-                                        state = state,
-                                        gaugeSize = 252.dp,
-                                        limitFontSize = 94.sp,
-                                    )
-                                    Spacer(modifier = Modifier.height(20.dp))
+                        252.dp
+                    }
+                    val ringSizeDp = ringSize.value
+                    val gaugeLimitFontSize = if (isLandscape) 76.sp else 94.sp
+                    val baseSpeedFontSize = if (isLandscape) 76.sp else 88.sp
+                    val baseUnitFontSize = if (isLandscape) 16.sp else 18.sp
+                    val landscapeGaugeX = -(ringSizeDp * 0.72f)
+                    val landscapeRightX = ringSizeDp * 0.66f
+                    val maxTileWidth = if (isLandscape) {
+                        (ringSize * 1.60f).coerceIn(220.dp, availableWidth * 0.48f)
+                    } else {
+                        (availableWidth - 36.dp).coerceAtLeast(220.dp)
+                    }
+                    val displayedSpeed = if (state.isTracking) state.currentSpeedKmh else 0
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .offset { burnInOffset },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier.graphicsLayer {
+                                val p = progress
+                                alpha = p
+                                val s = lerpFloat(0.84f, 1.0f, p)
+                                scaleX = s
+                                scaleY = s
+                                with(density) {
+                                    if (isLandscape) {
+                                        translationX = lerpFloat(landscapeGaugeX - 24f, landscapeGaugeX, p).dp.toPx()
+                                        translationY = (-10f).dp.toPx()
+                                    } else {
+                                        translationX = 0f
+                                        translationY = lerpFloat(-116f, -96f, p).dp.toPx()
+                                    }
                                 }
-                            }
-
-                            LiveSpeedReadout(
-                                currentSpeedKmh = if (state.isTracking) state.currentSpeedKmh else 0,
-                                speedFontSize = speedFontSp.sp,
-                                stackedUnit = !hasKnownLimit,
-                                alignCenter = true,
+                            },
+                        ) {
+                            VeloraSpeedGauge(
+                                state = state,
+                                gaugeSize = ringSize,
+                                limitFontSize = gaugeLimitFontSize,
                             )
+                        }
 
-                            Spacer(modifier = Modifier.height(if (hasKnownLimit) 16.dp else 20.dp))
+                        Box(
+                            modifier = Modifier.graphicsLayer {
+                                val p = progress
+                                val targetScale = if (isLandscape) 0.62f else 0.52f
+                                val s = lerpFloat(1.0f, targetScale, p)
+                                scaleX = s
+                                scaleY = s
+                                with(density) {
+                                    if (isLandscape) {
+                                        translationX = lerpFloat(0f, landscapeRightX, p).dp.toPx()
+                                        translationY = lerpFloat(-34f, -42f, p).dp.toPx()
+                                    } else {
+                                        translationX = 0f
+                                        translationY = lerpFloat(-34f, 68f, p).dp.toPx()
+                                    }
+                                }
+                            },
+                        ) {
+                            NumberFlowText(
+                                value = displayedSpeed,
+                                fontSize = baseSpeedFontSize,
+                                color = Color.White,
+                            )
+                        }
 
+                        Text(
+                            text = "km/h",
+                            fontSize = baseUnitFontSize,
+                            fontWeight = FontWeight.Medium,
+                            color = MutedSlate,
+                            modifier = Modifier.graphicsLayer {
+                                val p = progress
+                                val targetScale = if (isLandscape) 0.85f else 0.82f
+                                val s = lerpFloat(1.0f, targetScale, p)
+                                scaleX = s
+                                scaleY = s
+                                with(density) {
+                                    if (isLandscape) {
+                                        translationX = lerpFloat(0f, landscapeRightX, p).dp.toPx()
+                                        translationY = lerpFloat(22f, -2f, p).dp.toPx()
+                                    } else {
+                                        translationX = 0f
+                                        translationY = lerpFloat(32f, 104f, p).dp.toPx()
+                                    }
+                                }
+                            },
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .widthIn(max = maxTileWidth)
+                                .graphicsLayer {
+                                    val p = progress
+                                    with(density) {
+                                        if (isLandscape) {
+                                            translationX = lerpFloat(0f, landscapeRightX, p).dp.toPx()
+                                            translationY = lerpFloat(72f, 44f, p).dp.toPx()
+                                        } else {
+                                            translationX = 0f
+                                            translationY = lerpFloat(86f, 148f, p).dp.toPx()
+                                        }
+                                    }
+                                },
+                        ) {
                             FlowingRoadContextTile(
                                 state = state,
                                 logCount = overspeedEvents.size,
@@ -781,54 +780,8 @@ private fun WarningTriangleBadge(
     }
 }
 
-@Composable
-private fun LiveSpeedReadout(
-    currentSpeedKmh: Int,
-    speedFontSize: TextUnit,
-    stackedUnit: Boolean,
-    alignCenter: Boolean,
-) {
-    Column(
-        horizontalAlignment = if (alignCenter) Alignment.CenterHorizontally else Alignment.Start,
-        modifier = Modifier.animateContentSize(
-            animationSpec = spring(
-                dampingRatio = 0.85f,
-                stiffness = Spring.StiffnessMediumLow,
-            ),
-        ),
-    ) {
-        Row(
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = if (alignCenter) Arrangement.Center else Arrangement.Start,
-        ) {
-            NumberFlowText(
-                value = currentSpeedKmh,
-                fontSize = speedFontSize,
-                color = Color.White,
-            )
-            AnimatedVisibility(visible = !stackedUnit) {
-                Row {
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "km/h",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MutedSlate,
-                        modifier = Modifier.padding(bottom = 8.dp),
-                    )
-                }
-            }
-        }
-        AnimatedVisibility(visible = stackedUnit) {
-            Text(
-                text = "km/h",
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Medium,
-                color = MutedSlate,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-        }
-    }
+private fun lerpFloat(start: Float, stop: Float, fraction: Float): Float {
+    return start + (stop - start) * fraction
 }
 
 private enum class RoadStatusTone { IDLE, UNKNOWN_LIMIT, NORMAL, BUFFER_OR_ZONE, OVERSPEED }
@@ -860,19 +813,13 @@ private fun FlowingRoadContextTile(
         color = ObsidianSurface,
         shape = RoundedCornerShape(22.dp),
         border = BorderStroke(1.dp, if (gpsOff) AmberAlert.copy(alpha = 0.55f) else ObsidianBorder),
-        modifier = Modifier
-            .animateContentSize(
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow,
-                ),
-            )
-            .let { mod ->
-                if (gpsOff) mod.clickable { onOpenLocationSettingsClick() } else mod
-            },
+        modifier = Modifier.let { mod ->
+            if (gpsOff) mod.clickable { onOpenLocationSettingsClick() } else mod
+        },
     ) {
         AnimatedContent(
             targetState = Triple(state.activeState, displayLabel, tone),
+            contentAlignment = Alignment.Center,
             transitionSpec = {
                 (slideInHorizontally(tween(300, easing = FastOutSlowInEasing)) { it / 2 } + fadeIn(tween(300)))
                     .togetherWith(
