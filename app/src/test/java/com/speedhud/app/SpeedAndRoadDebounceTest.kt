@@ -79,25 +79,41 @@ class SpeedAndRoadDebounceTest {
         assertTrue(eval3.acceptedForSpeed)
         assertEquals(0, eval3.speedKmh)
 
-        // Doppler speed when available (> 0) takes precedence
+        // Doppler noise <= 0.5 m/s inside train/metro falls back to displacement/time speed
         val fix4 = SpeedFixSample(
             latitude = 10.000300,
             longitude = 76.300000,
-            timeMs = 6_000L,
+            timeMs = 7_000L,
             hasSpeed = true,
-            speedMps = 15f, // 54 km/h
+            speedMps = 0.3f, // <= 0.5 m/s ignored in favor of displacement
+            hasAccuracy = true,
+            accuracyMeters = 55f,
+        )
+        val eval4 = processor.process(fix4, distanceFromPreviousMeters = 30.0) // 30m / 2s = 54 km/h
+        assertTrue(eval4.acceptedForSpeed)
+        assertFalse(eval4.acceptedForRoadMatching)
+        assertEquals(54, eval4.speedKmh)
+
+        // Doppler speed when available (> 0.5 m/s) takes precedence
+        val fix5 = SpeedFixSample(
+            latitude = 10.000450,
+            longitude = 76.300000,
+            timeMs = 8_000L,
+            hasSpeed = true,
+            speedMps = 18f, // 65 km/h
             hasAccuracy = true,
             accuracyMeters = 12f,
         )
-        val eval4 = processor.process(fix4, distanceFromPreviousMeters = 2.0)
-        assertTrue(eval4.acceptedForSpeed)
-        assertEquals(54, eval4.speedKmh)
+        val eval5 = processor.process(fix5, distanceFromPreviousMeters = 2.0)
+        assertTrue(eval5.acceptedForSpeed)
+        assertTrue(eval5.acceptedForRoadMatching)
+        assertEquals(65, eval5.speedKmh)
 
         // Impossible > 200 km/h teleport spike is ignored without corrupting currentSpeedKmh
         val spike = SpeedFixSample(
             latitude = 10.010000,
             longitude = 76.300000,
-            timeMs = 7_000L,
+            timeMs = 9_000L,
             hasSpeed = false,
             speedMps = 0f,
             hasAccuracy = true,
@@ -106,7 +122,7 @@ class SpeedAndRoadDebounceTest {
         val spikeEval = processor.process(spike, distanceFromPreviousMeters = 300.0) // 1080 km/h
         assertFalse(spikeEval.acceptedForSpeed)
         assertTrue(spikeEval.isTeleportSpike)
-        assertEquals(54, spikeEval.speedKmh)
+        assertEquals(65, spikeEval.speedKmh)
     }
 
     @Test
@@ -166,31 +182,34 @@ class SpeedAndRoadDebounceTest {
         )
         val schoolOnSh1 = sh1.copy(nearSchool = true)
 
-        fun resolveLimit(road: OsmRoadContext?): Int? {
+        fun resolveDebounced(road: OsmRoadContext?) = run {
             val res = engine.resolve(road, StateCode.KL, VehicleClass.M1_CAR)
             val kept = debouncer.onRoadObserved(road, res)
-            return engine.resolve(kept, StateCode.KL, VehicleClass.M1_CAR).limitKmh
+            engine.resolve(kept, StateCode.KL, VehicleClass.M1_CAR)
         }
 
         // Initial lock on NH 66 -> 100
-        assertEquals(100, resolveLimit(nh66))
+        assertEquals(100, resolveDebounced(nh66).limitKmh)
 
         // 1 stray ping onto SH 1 (80) must NOT overwrite active 100
-        assertEquals(100, resolveLimit(sh1))
+        assertEquals(100, resolveDebounced(sh1).limitKmh)
         // Returning to NH 66 keeps 100 and clears pending switch
-        assertEquals(100, resolveLimit(nh66))
+        assertEquals(100, resolveDebounced(nh66).limitKmh)
 
         // 1 stray null road must NOT clear active 100
-        assertEquals(100, resolveLimit(null))
+        assertEquals(100, resolveDebounced(null).limitKmh)
         // 2nd consecutive null fix clears to null
-        assertNull(resolveLimit(null))
+        assertNull(resolveDebounced(null).limitKmh)
 
-        // 1 stray school-zone fix must NOT flicker from null; 2nd consecutive confirms 25
-        assertNull(resolveLimit(schoolOnSh1))
-        assertEquals(25, resolveLimit(schoolOnSh1))
+        // 1 stray SH 1 fix must NOT overwrite null; 2nd consecutive confirms 80 with school banner
+        assertNull(resolveDebounced(schoolOnSh1).limitKmh)
+        val shSchoolRes = resolveDebounced(schoolOnSh1)
+        assertEquals(80, shSchoolRes.limitKmh)
+        assertEquals("School Zone · Slow to 25", shSchoolRes.activeZoneAlert)
 
-        // Switching from 25 -> 80 requires 2 consecutive SH 1 fixes
-        assertEquals(25, resolveLimit(sh1))
-        assertEquals(80, resolveLimit(sh1))
+        // Exiting school zone clears banner immediately while retaining SH 1 limit 80
+        val shClearedRes = resolveDebounced(sh1)
+        assertEquals(80, shClearedRes.limitKmh)
+        assertNull(shClearedRes.activeZoneAlert)
     }
 }

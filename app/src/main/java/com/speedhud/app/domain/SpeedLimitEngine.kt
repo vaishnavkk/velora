@@ -64,6 +64,7 @@ class SpeedLimitEngine(
                 limitKmh = null,
                 alertThresholdKmh = null,
                 isSpecialZone = false,
+                activeZoneAlert = null,
                 state = state,
                 vehicleClass = vehicleClass,
                 roadCategory = RoadCategory.UNKNOWN,
@@ -80,36 +81,20 @@ class SpeedLimitEngine(
         }
         val roadLabel = roadNameRaw ?: road.roadRef ?: "Local Street"
 
-        // 1. Special zones: school or hospital -> 25 km/h (alertThresholdKmh = 25, isSpecialZone = true)
-        if (road.nearSchool || road.nearHospital) {
-            val zoneLimit = if (road.nearSchool) {
-                rulesConfig.specialZones.schoolZoneKmh
-            } else {
-                rulesConfig.specialZones.hospitalZoneKmh
-            }
-            val category = if (road.nearSchool) RoadCategory.SCHOOL_ZONE else RoadCategory.HOSPITAL_ZONE
-            val zoneLabel = if (road.nearSchool) "School zone" else "Hospital zone"
-            return SpeedLimitResult(
-                limitKmh = zoneLimit,
-                alertThresholdKmh = zoneLimit,
-                isSpecialZone = true,
-                state = state,
-                vehicleClass = vehicleClass,
-                roadCategory = category,
-                roadName = roadLabel,
-                roadRef = road.roadRef,
-                reason = "$zoneLabel ($zoneLimit km/h)",
-                isPostedOverride = false,
-                isConfirmedGeometry = true,
-            )
+        // Special zones (within 100 m): temporary advisory banner only — keep the road's real limit intact
+        val activeZoneAlert = when {
+            road.nearSchool -> "School Zone · Slow to ${rulesConfig.specialZones.schoolZoneKmh}"
+            road.nearHospital -> "Hospital Zone · Slow to ${rulesConfig.specialZones.hospitalZoneKmh}"
+            else -> null
         }
+        val hasZoneAlert = activeZoneAlert != null
 
         val stateRules = rulesConfig.states[state.name]
         val vehicleLimits = stateRules?.limits?.get(vehicleClass.name)
             ?: error("Missing speed limits for ${state.name} / ${vehicleClass.name}")
         val tolerancePercent = stateRules.tolerancePercent
 
-        // 2. cityOverrides match (use residentialKmh if highwayTag == "residential")
+        // 1. cityOverrides match (use residentialKmh if highwayTag == "residential")
         val matchedCity = findCityOverride(cityOverrideName)
         if (matchedCity != null) {
             val (cityKey, override) = matchedCity
@@ -118,7 +103,8 @@ class SpeedLimitEngine(
             return SpeedLimitResult(
                 limitKmh = cityLimit,
                 alertThresholdKmh = computeAlertThreshold(cityLimit, useToleranceBuffer, tolerancePercent),
-                isSpecialZone = false,
+                isSpecialZone = hasZoneAlert,
+                activeZoneAlert = activeZoneAlert,
                 state = state,
                 vehicleClass = vehicleClass,
                 roadCategory = RoadCategory.CITY_LIMIT,
@@ -130,14 +116,15 @@ class SpeedLimitEngine(
             )
         }
 
-        // 3. explicitMaxSpeedKmh (if 15..120) -> minOf(explicitMaxSpeedKmh, vehicleLimits.statewideCap)
+        // 2. explicitMaxSpeedKmh (if 15..120) -> minOf(explicitMaxSpeedKmh, vehicleLimits.statewideCap)
         val explicitMax = road.postedMaxSpeedKmh?.takeIf { it in 15..120 }
         if (explicitMax != null) {
             val capped = minOf(explicitMax, vehicleLimits.statewideCap)
             return SpeedLimitResult(
                 limitKmh = capped,
                 alertThresholdKmh = computeAlertThreshold(capped, useToleranceBuffer, tolerancePercent),
-                isSpecialZone = false,
+                isSpecialZone = hasZoneAlert,
+                activeZoneAlert = activeZoneAlert,
                 state = state,
                 vehicleClass = vehicleClass,
                 roadCategory = if (isClassifiedRoad(road)) classifyMatrix(road).first else RoadCategory.OTHER_ROAD,
@@ -150,12 +137,13 @@ class SpeedLimitEngine(
         }
 
         // Do not guess high limits on unclassified, residential, service, living_street, or track roads
-        // unless covered by a special zone, city override, or explicit OSM maxspeed above.
+        // unless covered by a city override or explicit OSM maxspeed above.
         if (!isClassifiedRoad(road)) {
             return SpeedLimitResult(
                 limitKmh = null,
                 alertThresholdKmh = null,
-                isSpecialZone = false,
+                isSpecialZone = hasZoneAlert,
+                activeZoneAlert = activeZoneAlert,
                 state = state,
                 vehicleClass = vehicleClass,
                 roadCategory = RoadCategory.UNKNOWN,
@@ -167,7 +155,7 @@ class SpeedLimitEngine(
             )
         }
 
-        // 4. isMunicipalLimit == true on non-expressway city/municipal roads -> vehicleLimits.cityLimit
+        // 3. isMunicipalLimit == true on non-expressway city/municipal roads -> vehicleLimits.cityLimit
         // Divided 4+/6+ lane NH corridors (bypasses/flyovers) retain NH limits unless explicitly maxspeed-tagged.
         val (matrixCategory, confirmedGeometry) = classifyMatrix(road)
         val isDividedNhCorridor = matrixCategory == RoadCategory.NH_FOUR_LANE_DIVIDED ||
@@ -178,7 +166,8 @@ class SpeedLimitEngine(
             return SpeedLimitResult(
                 limitKmh = cityLimit,
                 alertThresholdKmh = computeAlertThreshold(cityLimit, useToleranceBuffer, tolerancePercent),
-                isSpecialZone = false,
+                isSpecialZone = hasZoneAlert,
+                activeZoneAlert = activeZoneAlert,
                 state = state,
                 vehicleClass = vehicleClass,
                 roadCategory = RoadCategory.CITY_LIMIT,
@@ -190,7 +179,7 @@ class SpeedLimitEngine(
             )
         }
 
-        // 5. Classified road matrix
+        // 4. Classified road matrix
         val category = matrixCategory
         val matrixLimit = when (category) {
             RoadCategory.NH_SIX_LANE_DIVIDED -> vehicleLimits.nhSixLaneDivided
@@ -214,7 +203,8 @@ class SpeedLimitEngine(
         return SpeedLimitResult(
             limitKmh = matrixLimit,
             alertThresholdKmh = computeAlertThreshold(matrixLimit, useToleranceBuffer, tolerancePercent),
-            isSpecialZone = false,
+            isSpecialZone = hasZoneAlert,
+            activeZoneAlert = activeZoneAlert,
             state = state,
             vehicleClass = vehicleClass,
             roadCategory = category,
@@ -457,7 +447,7 @@ class LiveSpeedProcessor(
         val canMatchRoad = !fix.hasAccuracy || fix.accuracyMeters <= maxRoadAccuracyMeters
         val prev = previousFix
 
-        val rawCandidateKmh: Int? = if (fix.hasSpeed && fix.speedMps > 0f) {
+        val rawCandidateKmh: Int? = if (fix.hasSpeed && fix.speedMps > MIN_DOPPLER_SPEED_MPS) {
             (fix.speedMps * 3.6f).roundToInt()
         } else if (prev != null) {
             val deltaSec = (fix.timeMs - prev.timeMs) / 1000.0
@@ -470,12 +460,12 @@ class LiveSpeedProcessor(
                         fix.longitude,
                     )
                 (distMeters / deltaSec * 3.6).roundToInt()
-            } else if (fix.hasSpeed && fix.speedMps == 0f) {
+            } else if (fix.hasSpeed && fix.speedMps <= MIN_DOPPLER_SPEED_MPS) {
                 0
             } else {
                 null
             }
-        } else if (fix.hasSpeed && fix.speedMps == 0f) {
+        } else if (fix.hasSpeed && fix.speedMps <= MIN_DOPPLER_SPEED_MPS) {
             0
         } else {
             null
@@ -517,6 +507,7 @@ class LiveSpeedProcessor(
         const val MAX_ROAD_ACCURACY_METERS = 45f
         const val MAX_REASONABLE_SPEED_KMH = 200
         const val MIN_DISPLAY_SPEED_KMH = 2
+        const val MIN_DOPPLER_SPEED_MPS = 0.5f
         const val MIN_FALLBACK_DELTA_SEC = 0.3
         const val MAX_FALLBACK_DELTA_SEC = 10.0
     }
@@ -585,19 +576,13 @@ class RoadChangeDebouncer(
         road: OsmRoadContext?,
         resolution: SpeedLimitResult,
     ): String {
-        val limit = resolution.limitKmh
-        return when {
-            limit == null -> KEY_NULL_LIMIT
-            resolution.isSpecialZone -> "ZONE:$limit"
-            else -> {
-                val idPart = road?.roadRef
-                    ?.replace(" ", "")
-                    ?.uppercase(Locale.US)
-                    ?.takeIf { it.isNotBlank() }
-                    ?: resolution.roadName.trim().lowercase(Locale.US)
-                "LIMIT:$limit:${resolution.roadCategory.name}:$idPart"
-            }
-        }
+        val limit = resolution.limitKmh ?: return KEY_NULL_LIMIT
+        val idPart = road?.roadRef
+            ?.replace(" ", "")
+            ?.uppercase(Locale.US)
+            ?.takeIf { it.isNotBlank() }
+            ?: resolution.roadName.trim().lowercase(Locale.US)
+        return "LIMIT:$limit:${resolution.roadCategory.name}:$idPart"
     }
 
     companion object {

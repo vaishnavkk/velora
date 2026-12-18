@@ -349,7 +349,7 @@ class OverlayPopupManager(private val context: Context) {
                 val inBuffer = !state.isOverspeeding && state.currentSpeedKmh > limit
                 val nextColor = when {
                     state.isOverspeeding -> signalCrimson
-                    state.isSpecialZone || inBuffer -> zoneAmber
+                    inBuffer -> zoneAmber
                     else -> silverWhite
                 }
                 if (nextColor != targetRingColor) {
@@ -431,15 +431,14 @@ class OverlayPopupManager(private val context: Context) {
             val inToleranceBuffer = !currentState.isOverspeeding && currentState.currentSpeedKmh > limit
             limitPaint.color = when {
                 currentState.isOverspeeding -> signalCrimson
-                currentState.isSpecialZone || inToleranceBuffer -> zoneAmber
+                inToleranceBuffer -> zoneAmber
                 else -> silverWhite
             }
             val limitBaseline = cy - (limitPaint.descent() + limitPaint.ascent()) / 2f
             canvas.drawText(limit.toString(), cx, limitBaseline, limitPaint)
 
-            if (currentState.isOverspeeding || currentState.isSpecialZone) {
-                val badgeColor = if (currentState.isOverspeeding) signalCrimson else zoneAmber
-                drawWarningBadge(canvas, cx + circleRadius * 0.70f, cy + circleRadius * 0.70f, badgeColor)
+            if (currentState.isOverspeeding) {
+                drawWarningBadge(canvas, cx + circleRadius * 0.70f, cy + circleRadius * 0.70f, signalCrimson)
             }
         }
 

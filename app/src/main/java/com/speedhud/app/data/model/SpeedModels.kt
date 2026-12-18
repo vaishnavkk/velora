@@ -14,11 +14,11 @@ enum class RegionPreference(val label: String) {
 }
 
 enum class VehicleClass(val displayName: String, val shortLabel: String) {
-    M1_CAR("Car / LMV (M1)", "Car M1"),
-    M2_M3_BUS("Bus / Heavy Passenger (M2/M3)", "Bus"),
-    N_GOODS("Goods / Truck (N)", "Goods"),
-    TWO_WHEELER("Two-Wheeler", "2-Wheeler"),
-    THREE_WHEELER("Three-Wheeler", "3-Wheeler"),
+    M1_CAR("Car / LMV (M1)", "CAR"),
+    M2_M3_BUS("Bus / Heavy Passenger (M2/M3)", "BUS"),
+    N_GOODS("Goods / Truck (N)", "GOODS"),
+    TWO_WHEELER("Two-Wheeler", "BIKE"),
+    THREE_WHEELER("Three-Wheeler", "3W"),
 }
 
 enum class RoadType {
@@ -127,6 +127,7 @@ data class SpeedLimitResult(
     val limitKmh: Int?,
     val alertThresholdKmh: Int?,
     val isSpecialZone: Boolean = false,
+    val activeZoneAlert: String? = null,
     val state: StateCode,
     val vehicleClass: VehicleClass,
     val roadCategory: RoadCategory,
@@ -144,6 +145,7 @@ data class DrivingHudState(
     val speedLimitKmh: Int? = null,
     val alertThresholdKmh: Int? = null,
     val isSpecialZone: Boolean = false,
+    val activeZoneAlert: String? = null,
     val isOverspeeding: Boolean = false,
     val roadName: String = "Waiting for GPS...",
     val roadRef: String? = null,

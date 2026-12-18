@@ -116,6 +116,7 @@ import androidx.compose.ui.unit.sp
 import com.speedhud.app.data.model.DrivingHudState
 import com.speedhud.app.data.model.OverspeedEvent
 import com.speedhud.app.data.model.RoadCategory
+import com.speedhud.app.data.model.StateCode
 import com.speedhud.app.data.model.VehicleClass
 import com.speedhud.app.domain.LocationPermissionMode
 import kotlinx.coroutines.delay
@@ -136,6 +137,8 @@ private val AlertRed = Color(0xFFFF3B30)
 private val StopCrimson = Color(0xFFE11D2E)
 private val StartEmerald = Color(0xFF22C55E)
 private val AmberAlert = Color(0xFFFF9F0A)
+private val ZoneBannerBg = Color(0xFF2A1F0A)
+private val ZoneBannerAmber = Color(0xFFFFB800)
 private val NeutralDotGray = Color(0xFF6B7280)
 private val MutedSlate = Color(0xFF8E95A8)
 private val WordmarkGray = Color(0xFF4A5060)
@@ -251,12 +254,10 @@ fun HudScreen(
                     val ringSize = if (isLandscape) {
                         (availableHeight * 0.56f).coerceIn(160.dp, 212.dp)
                     } else {
-                        252.dp
+                        244.dp
                     }
                     val ringSizeDp = ringSize.value
-                    val gaugeLimitFontSize = if (isLandscape) 76.sp else 94.sp
-                    val baseSpeedFontSize = if (isLandscape) 76.sp else 88.sp
-                    val baseUnitFontSize = if (isLandscape) 16.sp else 18.sp
+                    val gaugeLimitFontSize = if (isLandscape) 76.sp else 92.sp
                     val landscapeGaugeX = -(ringSizeDp * 0.72f)
                     val landscapeRightX = ringSizeDp * 0.66f
                     val maxTileWidth = if (isLandscape) {
@@ -272,11 +273,12 @@ fun HudScreen(
                             .offset { burnInOffset },
                         contentAlignment = Alignment.Center,
                     ) {
+                        // Speed-Limit Ring (fixed 244.dp in portrait at -58.dp vertical offset)
                         Box(
                             modifier = Modifier.graphicsLayer {
                                 val p = progress
                                 alpha = p
-                                val s = lerpFloat(0.84f, 1.0f, p)
+                                val s = 0.78f + 0.22f * p
                                 scaleX = s
                                 scaleY = s
                                 with(density) {
@@ -285,7 +287,7 @@ fun HudScreen(
                                         translationY = (-10f).dp.toPx()
                                     } else {
                                         translationX = 0f
-                                        translationY = lerpFloat(-116f, -96f, p).dp.toPx()
+                                        translationY = (-58f).dp.toPx()
                                     }
                                 }
                             },
@@ -297,54 +299,42 @@ fun HudScreen(
                             )
                         }
 
-                        Box(
+                        // White Live Speedometer (NumberFlowText + km/h, fixed 48.sp bold white, tnum)
+                        Row(
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.Center,
                             modifier = Modifier.graphicsLayer {
                                 val p = progress
-                                val targetScale = if (isLandscape) 0.62f else 0.52f
-                                val s = lerpFloat(1.0f, targetScale, p)
+                                val s = lerpFloat(1.65f, 1.0f, p)
                                 scaleX = s
                                 scaleY = s
                                 with(density) {
                                     if (isLandscape) {
                                         translationX = lerpFloat(0f, landscapeRightX, p).dp.toPx()
-                                        translationY = lerpFloat(-34f, -42f, p).dp.toPx()
+                                        translationY = lerpFloat(-18f, -34f, p).dp.toPx()
                                     } else {
                                         translationX = 0f
-                                        translationY = lerpFloat(-34f, 68f, p).dp.toPx()
+                                        translationY = lerpFloat(0f, 126f.dp.toPx(), p)
                                     }
                                 }
                             },
                         ) {
                             NumberFlowText(
                                 value = displayedSpeed,
-                                fontSize = baseSpeedFontSize,
+                                fontSize = 48.sp,
                                 color = Color.White,
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "km/h",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MutedSlate,
+                                modifier = Modifier.padding(bottom = 8.dp),
                             )
                         }
 
-                        Text(
-                            text = "km/h",
-                            fontSize = baseUnitFontSize,
-                            fontWeight = FontWeight.Medium,
-                            color = MutedSlate,
-                            modifier = Modifier.graphicsLayer {
-                                val p = progress
-                                val targetScale = if (isLandscape) 0.85f else 0.82f
-                                val s = lerpFloat(1.0f, targetScale, p)
-                                scaleX = s
-                                scaleY = s
-                                with(density) {
-                                    if (isLandscape) {
-                                        translationX = lerpFloat(0f, landscapeRightX, p).dp.toPx()
-                                        translationY = lerpFloat(22f, -2f, p).dp.toPx()
-                                    } else {
-                                        translationX = 0f
-                                        translationY = lerpFloat(32f, 104f, p).dp.toPx()
-                                    }
-                                }
-                            },
-                        )
-
+                        // Temporary school/hospital alert pill directly above Road Context Pill
                         Box(
                             modifier = Modifier
                                 .widthIn(max = maxTileWidth)
@@ -353,10 +343,32 @@ fun HudScreen(
                                     with(density) {
                                         if (isLandscape) {
                                             translationX = lerpFloat(0f, landscapeRightX, p).dp.toPx()
-                                            translationY = lerpFloat(72f, 44f, p).dp.toPx()
+                                            translationY = lerpFloat(52f, 20f, p).dp.toPx()
                                         } else {
                                             translationX = 0f
-                                            translationY = lerpFloat(86f, 148f, p).dp.toPx()
+                                            translationY = lerpFloat(70f.dp.toPx(), 162f.dp.toPx(), p)
+                                        }
+                                    }
+                                },
+                        ) {
+                            ActiveZoneAlertBanner(
+                                alertText = if (state.isTracking) state.activeZoneAlert else null,
+                            )
+                        }
+
+                        // Road Context Pill (aligned center)
+                        Box(
+                            modifier = Modifier
+                                .widthIn(max = maxTileWidth)
+                                .graphicsLayer {
+                                    val p = progress
+                                    with(density) {
+                                        if (isLandscape) {
+                                            translationX = lerpFloat(0f, landscapeRightX, p).dp.toPx()
+                                            translationY = lerpFloat(92f, 62f, p).dp.toPx()
+                                        } else {
+                                            translationX = 0f
+                                            translationY = lerpFloat(108f.dp.toPx(), 196f.dp.toPx(), p)
                                         }
                                     }
                                 },
@@ -661,7 +673,7 @@ private fun VeloraSpeedGauge(
     val ringColor by animateColorAsState(
         targetValue = when {
             state.isOverspeeding -> SignalCrimson
-            state.isSpecialZone || inBuffer -> AmberAlert
+            inBuffer -> AmberAlert
             else -> SilverWhite
         },
         animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
@@ -671,7 +683,7 @@ private fun VeloraSpeedGauge(
     val limitNumberColor by animateColorAsState(
         targetValue = when {
             state.isOverspeeding -> SignalCrimson
-            state.isSpecialZone || inBuffer -> AmberAlert
+            inBuffer -> AmberAlert
             else -> SilverWhite
         },
         animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
@@ -723,7 +735,7 @@ private fun VeloraSpeedGauge(
         )
 
         AnimatedVisibility(
-            visible = limit != null && (state.isOverspeeding || state.isSpecialZone),
+            visible = limit != null && state.isOverspeeding,
             enter = scaleIn(
                 animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
             ) + fadeIn(tween(200)),
@@ -732,13 +744,12 @@ private fun VeloraSpeedGauge(
                 .align(Alignment.BottomEnd)
                 .offset(x = (-10).dp, y = (-10).dp)
                 .graphicsLayer {
-                    val s = if (state.isOverspeeding) pulseScale else 1f
-                    scaleX = s
-                    scaleY = s
+                    scaleX = pulseScale
+                    scaleY = pulseScale
                 },
         ) {
             WarningTriangleBadge(
-                color = if (state.isOverspeeding) SignalCrimson else AmberAlert,
+                color = SignalCrimson,
                 modifier = Modifier.size(44.dp),
             )
         }
@@ -784,7 +795,45 @@ private fun lerpFloat(start: Float, stop: Float, fraction: Float): Float {
     return start + (stop - start) * fraction
 }
 
+@Composable
+private fun ActiveZoneAlertBanner(alertText: String?) {
+    var lastAlertText by remember { mutableStateOf<String?>(null) }
+    if (alertText != null) {
+        lastAlertText = alertText
+    }
+    val displayText = alertText ?: lastAlertText.orEmpty()
+
+    AnimatedVisibility(
+        visible = alertText != null,
+        enter = fadeIn(tween(durationMillis = 220, easing = FastOutSlowInEasing)),
+        exit = fadeOut(tween(durationMillis = 180, easing = FastOutSlowInEasing)),
+    ) {
+        Surface(
+            color = ZoneBannerBg,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, ZoneBannerAmber),
+        ) {
+            Text(
+                text = displayText,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = ZoneBannerAmber,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+            )
+        }
+    }
+}
+
 private enum class RoadStatusTone { IDLE, UNKNOWN_LIMIT, NORMAL, BUFFER_OR_ZONE, OVERSPEED }
+
+private data class RoadPillVisualState(
+    val stateCode: StateCode,
+    val vehicleLabel: String,
+    val label: String,
+    val tone: RoadStatusTone,
+)
 
 @Composable
 private fun FlowingRoadContextTile(
@@ -799,7 +848,7 @@ private fun FlowingRoadContextTile(
         !state.isTracking -> RoadStatusTone.IDLE
         state.speedLimitKmh == null -> RoadStatusTone.UNKNOWN_LIMIT
         state.isOverspeeding -> RoadStatusTone.OVERSPEED
-        state.isSpecialZone || inBuffer -> RoadStatusTone.BUFFER_OR_ZONE
+        inBuffer -> RoadStatusTone.BUFFER_OR_ZONE
         else -> RoadStatusTone.NORMAL
     }
     val displayLabel = when {
@@ -818,7 +867,12 @@ private fun FlowingRoadContextTile(
         },
     ) {
         AnimatedContent(
-            targetState = Triple(state.activeState, displayLabel, tone),
+            targetState = RoadPillVisualState(
+                stateCode = state.activeState,
+                vehicleLabel = state.vehicleClass.shortLabel,
+                label = displayLabel,
+                tone = tone,
+            ),
             contentAlignment = Alignment.Center,
             transitionSpec = {
                 (slideInHorizontally(tween(300, easing = FastOutSlowInEasing)) { it / 2 } + fadeIn(tween(300)))
@@ -827,9 +881,9 @@ private fun FlowingRoadContextTile(
                     )
             },
             label = "roadTileTransition",
-        ) { (code, label, statusTone) ->
+        ) { pill ->
             val dotColor by animateColorAsState(
-                targetValue = when (statusTone) {
+                targetValue = when (pill.tone) {
                     RoadStatusTone.IDLE -> NeutralDotGray
                     RoadStatusTone.UNKNOWN_LIMIT -> NeutralDotGray
                     RoadStatusTone.OVERSPEED -> SignalCrimson
@@ -842,25 +896,41 @@ private fun FlowingRoadContextTile(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
                 Surface(
                     color = StatePillBg,
                     shape = RoundedCornerShape(8.dp),
                 ) {
                     Text(
-                        text = code.name,
+                        text = pill.stateCode.name,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = SilverWhite,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                     )
                 }
 
-                Spacer(modifier = Modifier.width(10.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+
+                Surface(
+                    color = SegmentedTrack,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(0.5.dp, ObsidianBorder),
+                ) {
+                    Text(
+                        text = pill.vehicleLabel,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MutedSlate,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(9.dp))
 
                 Text(
-                    text = label,
+                    text = pill.label,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                     color = SilverWhite,
@@ -869,7 +939,7 @@ private fun FlowingRoadContextTile(
                     modifier = Modifier.weight(1f, fill = false),
                 )
 
-                Spacer(modifier = Modifier.width(10.dp))
+                Spacer(modifier = Modifier.width(9.dp))
 
                 Box(
                     modifier = Modifier

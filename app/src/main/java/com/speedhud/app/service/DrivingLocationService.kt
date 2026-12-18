@@ -254,6 +254,7 @@ class DrivingLocationService : Service() {
                 alertThresholdKmh = if (wasTracking) it.alertThresholdKmh else null,
                 isOverspeeding = if (wasTracking) it.isOverspeeding else false,
                 isSpecialZone = if (wasTracking) it.isSpecialZone else false,
+                activeZoneAlert = if (wasTracking) it.activeZoneAlert else null,
                 roadCategory = if (wasTracking) it.roadCategory else RoadCategory.UNKNOWN,
                 roadName = if (wasTracking) it.roadName else "Acquiring GPS...",
                 statusMessage = if (gpsEnabled) "Acquiring GPS signal..." else "GPS is Off · Enable Location",
@@ -570,12 +571,15 @@ class DrivingLocationService : Service() {
         } else {
             resolution.alertThresholdKmh
         }
-        val effectiveSpecialZone = if (resolution.limitKmh != null) {
-            resolution.isSpecialZone
-        } else if (retainPreviousLimitOnError && prevState.speedLimitKmh != null) {
-            prevState.isSpecialZone
-        } else {
-            false
+        val effectiveSpecialZone = when {
+            isParked -> false
+            !retainPreviousLimitOnError -> resolution.isSpecialZone
+            else -> resolution.isSpecialZone || (prevState.speedLimitKmh != null && prevState.isSpecialZone)
+        }
+        val effectiveZoneAlert = when {
+            isParked -> null
+            !retainPreviousLimitOnError -> resolution.activeZoneAlert
+            else -> resolution.activeZoneAlert ?: prevState.activeZoneAlert
         }
 
         val overspeeding = !isParked && engine.isOverspeeding(
@@ -584,17 +588,20 @@ class DrivingLocationService : Service() {
         )
 
         if (!isParked) {
-            if (resolution.limitKmh != null) {
-                if (resolution.limitKmh != lastSpokenLimitKmh || resolution.isSpecialZone != lastSpokenSpecialZone) {
-                    lastSpokenLimitKmh = resolution.limitKmh
-                    lastSpokenSpecialZone = resolution.isSpecialZone
-                    if (currentPrefs.voiceAlerts) {
-                        speakLimitChange(resolution.limitKmh, resolution.isSpecialZone, resolution.roadCategory)
-                    }
+            val zoneAlertNow = effectiveZoneAlert
+            if (resolution.limitKmh != null && resolution.limitKmh != lastSpokenLimitKmh) {
+                lastSpokenLimitKmh = resolution.limitKmh
+                if (currentPrefs.voiceAlerts) {
+                    speakLimitChange(resolution.limitKmh, zoneAlertNow)
                 }
-            } else if (!retainPreviousLimitOnError) {
+            } else if (zoneAlertNow != null && !lastSpokenSpecialZone) {
+                if (currentPrefs.voiceAlerts) {
+                    speakZoneAlert(zoneAlertNow)
+                }
+            }
+            lastSpokenSpecialZone = zoneAlertNow != null
+            if (resolution.limitKmh == null && !retainPreviousLimitOnError) {
                 lastSpokenLimitKmh = null
-                lastSpokenSpecialZone = false
             }
         }
 
@@ -661,6 +668,7 @@ class DrivingLocationService : Service() {
                 speedLimitKmh = effectiveLimit,
                 alertThresholdKmh = effectiveThreshold,
                 isSpecialZone = effectiveSpecialZone,
+                activeZoneAlert = effectiveZoneAlert,
                 isOverspeeding = overspeeding,
                 roadName = keptRoadName,
                 roadRef = keptRoadRef,
@@ -705,18 +713,24 @@ class DrivingLocationService : Service() {
 
     private fun speakLimitChange(
         limitKmh: Int,
-        isSpecialZone: Boolean,
-        category: RoadCategory,
+        activeZoneAlert: String?,
     ) {
         if (!ttsReady) return
-        val phrase = if (isSpecialZone) {
-            val zoneName = if (category == RoadCategory.SCHOOL_ZONE) "School zone" else "Hospital zone"
-            "$zoneName. Speed limit $limitKmh."
+        val phrase = if (activeZoneAlert != null) {
+            "Speed limit $limitKmh. ${activeZoneAlert.replace(" · ", ". ")}."
         } else {
             "Speed limit $limitKmh"
         }
         runCatching {
             tts?.speak(phrase, TextToSpeech.QUEUE_FLUSH, null, "limit_$limitKmh")
+        }
+    }
+
+    private fun speakZoneAlert(activeZoneAlert: String) {
+        if (!ttsReady) return
+        val phrase = "${activeZoneAlert.replace(" · ", ". ")}."
+        runCatching {
+            tts?.speak(phrase, TextToSpeech.QUEUE_FLUSH, null, "zone_alert")
         }
     }
 
@@ -934,6 +948,7 @@ class DrivingLocationService : Service() {
                 speedLimitKmh = null,
                 alertThresholdKmh = null,
                 isSpecialZone = false,
+                activeZoneAlert = null,
                 isOverspeeding = false,
                 bearingDegrees = null,
                 roadCategory = RoadCategory.UNKNOWN,

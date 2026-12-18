@@ -160,7 +160,7 @@ class SpeedLimitEngineTest {
     }
 
     @Test
-    fun schoolAndHospitalZonesHaveTopPriorityAndExact25Threshold() {
+    fun schoolAndHospitalZonesEmitTemporaryAlertBannerWithoutOverwritingRoadLimit() {
         val schoolRoad = OsmRoadContext(
             highwayTag = "trunk",
             roadRef = "NH 66",
@@ -170,24 +170,47 @@ class SpeedLimitEngineTest {
             nearSchool = true,
         )
         val hospitalRoad = OsmRoadContext(
-            highwayTag = "trunk",
-            roadType = RoadType.NH,
-            totalLanes = 4,
-            isDivided = true,
+            highwayTag = "primary",
+            roadRef = "SH 1",
+            roadType = RoadType.SH,
+            totalLanes = 2,
+            isDivided = false,
             nearHospital = true,
         )
 
         val schoolRes = engine.resolve(schoolRoad, StateCode.KL, VehicleClass.M1_CAR, useToleranceBuffer = true)
-        assertEquals(25, schoolRes.limitKmh)
-        assertEquals(25, schoolRes.alertThresholdKmh)
+        assertEquals(100, schoolRes.limitKmh)
+        assertEquals(105, schoolRes.alertThresholdKmh)
         assertTrue(schoolRes.isSpecialZone)
-        assertEquals(RoadCategory.SCHOOL_ZONE, schoolRes.roadCategory)
+        assertEquals("School Zone · Slow to 25", schoolRes.activeZoneAlert)
+        assertEquals(RoadCategory.NH_FOUR_LANE_DIVIDED, schoolRes.roadCategory)
+
+        val pastSchoolRes = engine.resolve(schoolRoad.copy(nearSchool = false), StateCode.KL, VehicleClass.M1_CAR, useToleranceBuffer = true)
+        assertEquals(100, pastSchoolRes.limitKmh)
+        assertFalse(pastSchoolRes.isSpecialZone)
+        assertNull(pastSchoolRes.activeZoneAlert)
+
+        val schoolShRes = engine.resolve(
+            hospitalRoad.copy(nearHospital = false, nearSchool = true),
+            StateCode.KL,
+            VehicleClass.M1_CAR,
+            useToleranceBuffer = true,
+        )
+        assertEquals(80, schoolShRes.limitKmh)
+        assertEquals(84, schoolShRes.alertThresholdKmh)
+        assertTrue(schoolShRes.isSpecialZone)
+        assertEquals("School Zone · Slow to 25", schoolShRes.activeZoneAlert)
+        assertEquals(RoadCategory.SH_OTHER_OR_MDR, schoolShRes.roadCategory)
 
         val hospitalRes = engine.resolve(hospitalRoad, StateCode.KL, VehicleClass.M1_CAR, useToleranceBuffer = true)
-        assertEquals(25, hospitalRes.limitKmh)
-        assertEquals(25, hospitalRes.alertThresholdKmh)
+        assertEquals(80, hospitalRes.limitKmh)
+        assertEquals(84, hospitalRes.alertThresholdKmh)
         assertTrue(hospitalRes.isSpecialZone)
-        assertEquals(RoadCategory.HOSPITAL_ZONE, hospitalRes.roadCategory)
+        assertEquals("Hospital Zone · Slow to 25", hospitalRes.activeZoneAlert)
+        assertEquals(RoadCategory.SH_OTHER_OR_MDR, hospitalRes.roadCategory)
+
+        assertEquals("CAR", VehicleClass.M1_CAR.shortLabel)
+        assertEquals("BIKE", VehicleClass.TWO_WHEELER.shortLabel)
     }
 
     @Test
@@ -296,12 +319,15 @@ class SpeedLimitEngineTest {
             assertFalse(engine.isOverspeeding(currentSpeedKmh = 65, alertThresholdKmh = res.alertThresholdKmh))
         }
 
-        // Explicit maxspeed or school zone still applies on local streets
+        // Explicit maxspeed still applies on local streets; school zone keeps unknown limit and sets advisory banner
         val postedLocal = residential.copy(postedMaxSpeedKmh = 35)
         assertEquals(35, engine.resolve(postedLocal, StateCode.KL, VehicleClass.M1_CAR).limitKmh)
 
         val schoolLocal = residential.copy(nearSchool = true)
-        assertEquals(25, engine.resolve(schoolLocal, StateCode.KL, VehicleClass.M1_CAR).limitKmh)
+        val schoolLocalRes = engine.resolve(schoolLocal, StateCode.KL, VehicleClass.M1_CAR)
+        assertNull(schoolLocalRes.limitKmh)
+        assertEquals("School Zone · Slow to 25", schoolLocalRes.activeZoneAlert)
+        assertTrue(schoolLocalRes.isSpecialZone)
     }
 
     @Test
@@ -416,7 +442,9 @@ class SpeedLimitEngineTest {
         assertTrue(northCtx?.isMunicipalLimit == true)
         assertEquals("Chennai", northCtx?.cityName)
 
-        assertEquals(25, engine.resolve(northCtx, StateCode.TN, VehicleClass.M1_CAR).limitKmh)
+        val northCityRes = engine.resolve(northCtx, StateCode.TN, VehicleClass.M1_CAR)
+        assertEquals(60, northCityRes.limitKmh)
+        assertEquals("School Zone · Slow to 25", northCityRes.activeZoneAlert)
 
         val eastCtx = OverpassRoadLookupRepository.parseOverpassResponse(
             jsonBody = overpassJson,
@@ -486,7 +514,7 @@ class SpeedLimitEngineTest {
         )
         assertEquals(100, engine.resolve(highwayMatch, StateCode.KL, VehicleClass.M1_CAR).limitKmh)
 
-        // At 10.2974 (~11m from school node) -> School zone -> 25 km/h
+        // At 10.2974 (~11m from school node, within 100 m) -> NH 544 stays 100 km/h + school alert banner
         val schoolMatch = OverpassRoadLookupRepository.matchSnapshotLocally(
             snapshot = snapshot,
             queryLat = 10.2974,
@@ -494,7 +522,19 @@ class SpeedLimitEngineTest {
             bearingDegrees = 0f,
         )
         assertTrue(schoolMatch?.nearSchool == true)
-        assertEquals(25, engine.resolve(schoolMatch, StateCode.KL, VehicleClass.M1_CAR).limitKmh)
+        val schoolRes = engine.resolve(schoolMatch, StateCode.KL, VehicleClass.M1_CAR)
+        assertEquals(100, schoolRes.limitKmh)
+        assertEquals("School Zone · Slow to 25", schoolRes.activeZoneAlert)
+
+        // At 10.2965 (~111m south of school node, past 100 m) -> alert clears automatically
+        val clearedMatch = OverpassRoadLookupRepository.matchSnapshotLocally(
+            snapshot = snapshot,
+            queryLat = 10.2965,
+            queryLon = 76.3370,
+            bearingDegrees = 0f,
+        )
+        assertFalse(clearedMatch?.nearSchool == true)
+        assertNull(engine.resolve(clearedMatch, StateCode.KL, VehicleClass.M1_CAR).activeZoneAlert)
 
         // ~30 m perpendicular offset from NH 544 (> 22 m strict snap radius) must return null
         val parallelFarMatch = OverpassRoadLookupRepository.matchSnapshotLocally(

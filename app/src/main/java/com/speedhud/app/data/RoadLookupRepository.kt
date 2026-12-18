@@ -223,7 +223,7 @@ class OverpassRoadLookupRepository(
         const val CORRIDOR_RADIUS_METERS = 2_000
         const val MAX_ROAD_SNAP_METERS = 22.0
         const val MAX_BEARING_ALIGNMENT_DEG = 35.0
-        const val MAX_HAZARD_RADIUS_METERS = 90.0
+        const val MAX_HAZARD_RADIUS_METERS = 100.0
         private const val FAILED_REFRESH_COOLDOWN_MS = 15_000L
 
         private val REF_REGEX = Regex("""^(NH|SH)[\s-]*(\d+[A-Z]?)$""")
@@ -459,9 +459,9 @@ class OverpassRoadLookupRepository(
                             ?: obj["center"]?.jsonObject?.get("lat")?.jsonPrimitive?.doubleOrNull
                         val lon = obj["lon"]?.jsonPrimitive?.doubleOrNull
                             ?: obj["center"]?.jsonObject?.get("lon")?.jsonPrimitive?.doubleOrNull
-                        val within90m = lat == null || lon == null ||
+                        val within100m = lat == null || lon == null ||
                             haversineMeters(queryLat, queryLon, lat, lon) <= MAX_HAZARD_RADIUS_METERS
-                        if (within90m) {
+                        if (within100m) {
                             when (tags["amenity"]?.lowercase(Locale.US)) {
                                 "school" -> nearSchool = true
                                 "hospital" -> nearHospital = true
