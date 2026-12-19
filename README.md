@@ -1,34 +1,81 @@
-# Velora — Kerala & Tamil Nadu OLED Speed Limit HUD
+<div align="center">
 
-**Velora** is a pure-black OLED automotive speed-limit HUD for Android built for **Kerala** and **Tamil Nadu** road speed regulations, with a smooth floating overlay popup, offline-resilient corridor caching, and a 3-day overspeed episode log.
+# Velora
 
-## Features
-- **Official Kerala & Tamil Nadu Speed Rules (`assets/rules.json`)**:
-  - **Kerala**: G.O.(P) No. 15/2023/Tran amended by G.O.(P) No. 9/2024/Trans (`NH_SIX_LANE_DIVIDED` / `NH_FOUR_LANE_DIVIDED` 100 km/h, `NH_OTHER` 90 km/h, `SH_FOUR_LANE_DIVIDED` strictly requiring 4-lane divided carriageway at 90 km/h, `SH_OTHER_OR_MDR` including undivided SH 1 / MC Road at 80 km/h, `CITY_LIMIT` 50 km/h, `OTHER_ROAD` 70 km/h for M1 Car; plus `M2_M3_BUS`, `N_GOODS`, `TWO_WHEELER`, `THREE_WHEELER`, and `5%` tolerance buffer).
-  - **Tamil Nadu**: MoRTH S.O. 1522(E) & TN City Orders (`Chennai` & `Tirunelveli` overrides, residential `30 km/h`).
-  - **Special Zones**: School and hospital zones within `90 m` resolve to `25 km/h` with an exact `25 km/h` alert threshold.
-- **Pure-Black OLED HUD & Fluid Motion**:
-  - Custom `252 dp` Compose `Canvas` gauge with silver-white to signal-crimson `SweepGradient` arc, tabular numerals (`tnum`), vertical animated digit transitions, pulsing `!` rim badge, and `6 px` 60-second AMOLED burn-in pixel shift.
-  - Smooth horizontal sliding `Car · Bike · Bus` segmented pill (`SlidingVehicleSelector`), haptic bouncy dock pills, flowing road context tile, portrait & landscape cockpit layouts, and smooth mirror-mode flip.
-- **2 km Local Corridor Cache (`road_cache.json`)**:
-  - Fetches an `around:2000` OpenStreetMap Overpass snapshot once every `1,200 m`, persists it locally, and matches `(lat, lon, bearing)` offline on every GPS fix without network drops clearing the speed limit.
-- **Edge-Snapping Floating Popup (`OverlayPopupManager`)**:
-  - Compact `86 × 112 dp` draggable obsidian pill over other apps (such as Google Maps) with white-to-crimson gradient ring, white live speed, and smooth `ValueAnimator` edge-snapping on release.
-- **Parked Auto-Hide & 3-Day Overspeed Log**:
-  - Enters dim `"VELORA · PARKED"` mode after `>= 3 min` at `< 3 km/h`, hiding the popup and pausing Overpass lookups until movement resumes (`>= 8 km/h` or `>= 40 m`).
-  - Logs single peak-speed episodes per overspeed event to `overspeed_log.json` with automatic 72-hour pruning and an in-app `"Overspeed Log · Last 3 Days"` bottom sheet.
+*Pure-black OLED speed-limit HUD & floating Google Maps badge for Kerala and Tamil Nadu roads.*
 
-## Tech Stack
-- Kotlin `2.0.21`, AGP `8.7.2`, Compose BOM `2024.10.01` (Material 3 + `material-icons-extended`), JDK `17`
-- `minSdk = 26`, `compileSdk = 35`, `targetSdk = 35`
-- `play-services-location:21.3.0`, `datastore-preferences:1.1.1`, `okhttp:4.12.0`, `kotlinx-serialization-json:1.7.3`, `kotlinx-coroutines-android:1.9.0`, `junit:4.13.2`
+<p>
+  <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 8.0+" />
+  <img src="https://img.shields.io/badge/Kotlin-2.0.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin" />
+  <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
+  <img src="https://img.shields.io/badge/Offline%20Kerala%20DB-SQLite-0F9D58?style=flat-square" alt="Offline Kerala DB" />
+  <a href="../../releases/latest">
+    <img src="https://img.shields.io/badge/Download-APK-FF2D2D?style=flat-square&logo=android&logoColor=white" alt="Download APK" />
+  </a>
+</p>
 
-## Build & Run
+<img src="docs/velora_demo.gif" width="280" alt="Velora Demo" />
+
+</div>
+
+## Why Velora?
+
+- Road speed limits aren't always signposted and vary by state, road class, and vehicle type (`Car` vs. `Bike`).
+- Works **100% offline** across Kerala's National Highways, State Highways, MDRs, and municipal limits using official Kerala MVD Gazette rules.
+- Stays glare-free on OLED screens at night or floats as a tiny 64 dp badge over Google Maps.
+
+## Screenshots
+
+<div align="center">
+<table>
+  <tr>
+    <th align="center">Highway HUD</th>
+    <th align="center">Overspeed Alert</th>
+    <th align="center">Floating Popup</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/hud_safe.png" width="220" alt="Highway HUD" /></td>
+    <td align="center"><img src="docs/hud_overspeed.png" width="220" alt="Overspeed Alert" /></td>
+    <td align="center"><img src="docs/hud_popup.png" width="220" alt="Floating Popup" /></td>
+  </tr>
+</table>
+</div>
+
+## Download & Quick Setup
+
+1. Download the latest APK from **[GitHub Releases](../../releases/latest)** and install it on Android 8.0+.
+2. Open **Velora** and grant **Precise Location** (and **Display over other apps** if you want the floating badge over Google Maps).
+3. *(Recommended on Samsung / Xiaomi / OnePlus)* Set **App Info → Battery → Unrestricted** so background popup updates stay live.
+4. Pick **Car** or **Bike**, tap **Start HUD**, and drive.
+
+## Key Features
+
+- **Offline Kerala Highway Engine** (NH, SH, MDR & municipal limits) + Tamil Nadu support.
+- **120fps Pure-Black OLED HUD** with `NumberFlow`-style rolling digits, windshield **Mirror Mode**, and AMOLED burn-in protection.
+- **Speed-Limit-Only Floating Popup** (64 dp draggable, edge-snapping badge with `⊘` no-limit sign on narrow lanes).
+- **Non-Intrusive School & Hospital Zone Alerts** (temporary amber banner without overwriting the whole highway).
+- **Hyundai-Style Overspeed Chime** + **3-Day Auto-Pruning Overspeed Log** + **Parked Auto-Hide**.
+
+## Official Speed Limits Covered
+
+**Kerala** — G.O.(P) No. 15/2023/Tran amended by G.O.(P) No. 9/2024/Trans (`5%` statutory tolerance):
+
+| Road Class | Car (M1) | Bike (2W) |
+| :--- | :---: | :---: |
+| NH 4+ / 6+ Lane Divided | `100 km/h` | `60 km/h` |
+| Other / Undivided NH | `90 km/h` | `60 km/h` |
+| SH 4-Lane Divided | `90 km/h` | `60 km/h` |
+| Other SH & MDR (e.g., undivided SH 1 / MC Road) | `80 km/h` | `60 km/h` |
+| City / Municipal Limits | `50 km/h` | `50 km/h` |
+
+*Also supports **Tamil Nadu** (MoRTH S.O. 1522(E), `0%` buffer, plus Chennai and Tirunelveli city overrides).*
+
+## Build from Source
+
 ```bash
 ./gradlew testDebugUnitTest assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n com.speedhud.app/.MainActivity
 ```
 
-## Disclaimer
-Speed limits resolved from OpenStreetMap road metadata and statutory tables are informational aids only. **Posted physical roadside traffic signs and local police restrictions always override general statutory speed-limit tables.** Drive safely and obey all road signage.
+> **Disclaimer:** *Posted traffic signs erected by local authorities always legally override general speed-limit tables.*
