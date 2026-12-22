@@ -435,6 +435,14 @@ class ParkedStateTracker(
             return wasParked
         }
 
+        if (!isParked && speedKmh >= stationarySpeedLimitKmh) {
+            // Crawling at 3-7 km/h in slow bus/city traffic is movement, not parked
+            stationarySinceMs = null
+            anchorLat = null
+            anchorLon = null
+            return false
+        }
+
         if (speedKmh < stationarySpeedLimitKmh) {
             if (stationarySinceMs == null) {
                 stationarySinceMs = nowMs
@@ -484,6 +492,7 @@ data class SpeedFixSample(
     val speedMps: Float,
     val hasAccuracy: Boolean,
     val accuracyMeters: Float,
+    val elapsedRealtimeNanos: Long = 0L,
 )
 
 data class SpeedFixEvaluation(
@@ -491,12 +500,13 @@ data class SpeedFixEvaluation(
     val acceptedForRoadMatching: Boolean,
     val speedKmh: Int,
     val isTeleportSpike: Boolean,
+    val rejectedReason: String? = null,
 )
 
 /**
- * Computes sanitized live speed in km/h from GPS fixes, falling back to displacement / deltaTime
- * when Doppler speed is unavailable (e.g., indoor/metro/flyover fixes), clamping < 2 km/h to 0,
- * and discarding impossible > 200 km/h teleport spikes.
+ * Computes sanitized live speed in km/h from GPS/network fixes, falling back to monotonic
+ * displacement / deltaTime when Doppler speed is unavailable or <= 0.1 m/s (buses/trains/flyovers),
+ * clamping < 2 km/h to 0, and discarding impossible > 200 km/h teleport spikes.
  */
 class LiveSpeedProcessor(
     private val maxSpeedAccuracyMeters: Float = MAX_SPEED_ACCURACY_METERS,
@@ -504,6 +514,7 @@ class LiveSpeedProcessor(
     private val maxReasonableSpeedKmh: Int = MAX_REASONABLE_SPEED_KMH,
 ) {
     private var previousFix: SpeedFixSample? = null
+    private var consecutiveSpikeCount: Int = 0
 
     var currentSpeedKmh: Int = 0
         private set
@@ -518,29 +529,36 @@ class LiveSpeedProcessor(
                 acceptedForRoadMatching = false,
                 speedKmh = currentSpeedKmh,
                 isTeleportSpike = false,
+                rejectedReason = "accuracy_${fix.accuracyMeters.roundToInt()}m_gt_${maxSpeedAccuracyMeters.toInt()}m",
             )
         }
 
         val canMatchRoad = !fix.hasAccuracy || fix.accuracyMeters <= maxRoadAccuracyMeters
         val prev = previousFix
 
-        val rawCandidateKmh: Int? = if (fix.hasSpeed && fix.speedMps > MIN_DOPPLER_SPEED_MPS) {
+        val usedDoppler = fix.hasSpeed && fix.speedMps > MIN_DOPPLER_SPEED_MPS
+        var burstDeferred = false
+        val rawCandidateKmh: Int? = if (usedDoppler) {
             (fix.speedMps * 3.6f).roundToInt()
         } else if (prev != null) {
-            val deltaSec = (fix.timeMs - prev.timeMs) / 1000.0
-            if (deltaSec in MIN_FALLBACK_DELTA_SEC..MAX_FALLBACK_DELTA_SEC) {
-                val distMeters = distanceFromPreviousMeters
-                    ?: ParkedStateTracker.haversineMeters(
-                        prev.latitude,
-                        prev.longitude,
-                        fix.latitude,
-                        fix.longitude,
-                    )
-                (distMeters / deltaSec * 3.6).roundToInt()
-            } else if (fix.hasSpeed && fix.speedMps <= MIN_DOPPLER_SPEED_MPS) {
-                0
-            } else {
-                null
+            val deltaSec = (effectiveElapsedNanos(fix) - effectiveElapsedNanos(prev)) / 1_000_000_000.0
+            when {
+                deltaSec in 0.0..<MIN_FALLBACK_DELTA_SEC -> {
+                    // Keep prev anchored across sub-250ms burst fixes so displacement accumulates cleanly
+                    burstDeferred = true
+                    null
+                }
+                deltaSec in MIN_FALLBACK_DELTA_SEC..MAX_FALLBACK_DELTA_SEC -> {
+                    val distMeters = distanceFromPreviousMeters
+                        ?: ParkedStateTracker.haversineMeters(
+                            prev.latitude,
+                            prev.longitude,
+                            fix.latitude,
+                            fix.longitude,
+                        )
+                    (distMeters / deltaSec * 3.6).roundToInt()
+                }
+                else -> null
             }
         } else if (fix.hasSpeed && fix.speedMps <= MIN_DOPPLER_SPEED_MPS) {
             0
@@ -549,21 +567,31 @@ class LiveSpeedProcessor(
         }
 
         if (rawCandidateKmh != null && rawCandidateKmh > maxReasonableSpeedKmh) {
+            consecutiveSpikeCount++
+            if (consecutiveSpikeCount >= MAX_CONSECUTIVE_SPIKES) {
+                // Re-anchor after repeated >200 km/h deltas so genuine relocations recover
+                previousFix = fix
+                consecutiveSpikeCount = 0
+            }
             return SpeedFixEvaluation(
                 acceptedForSpeed = false,
                 acceptedForRoadMatching = false,
                 speedKmh = currentSpeedKmh,
                 isTeleportSpike = true,
+                rejectedReason = "teleport_spike_${rawCandidateKmh}kmh",
             )
         }
 
+        consecutiveSpikeCount = 0
         val sanitizedSpeed = when {
             rawCandidateKmh == null -> currentSpeedKmh
             rawCandidateKmh < MIN_DISPLAY_SPEED_KMH -> 0
             else -> rawCandidateKmh
         }
 
-        previousFix = fix
+        if (!burstDeferred) {
+            previousFix = fix
+        }
         currentSpeedKmh = sanitizedSpeed
 
         return SpeedFixEvaluation(
@@ -571,22 +599,29 @@ class LiveSpeedProcessor(
             acceptedForRoadMatching = canMatchRoad,
             speedKmh = sanitizedSpeed,
             isTeleportSpike = false,
+            rejectedReason = if (burstDeferred) "burst_deferred" else null,
         )
+    }
+
+    private fun effectiveElapsedNanos(fix: SpeedFixSample): Long {
+        return if (fix.elapsedRealtimeNanos > 0L) fix.elapsedRealtimeNanos else fix.timeMs * 1_000_000L
     }
 
     fun reset() {
         previousFix = null
+        consecutiveSpikeCount = 0
         currentSpeedKmh = 0
     }
 
     companion object {
-        const val MAX_SPEED_ACCURACY_METERS = 100f
-        const val MAX_ROAD_ACCURACY_METERS = 45f
+        const val MAX_SPEED_ACCURACY_METERS = 150f
+        const val MAX_ROAD_ACCURACY_METERS = 50f
         const val MAX_REASONABLE_SPEED_KMH = 200
         const val MIN_DISPLAY_SPEED_KMH = 2
-        const val MIN_DOPPLER_SPEED_MPS = 0.5f
-        const val MIN_FALLBACK_DELTA_SEC = 0.3
-        const val MAX_FALLBACK_DELTA_SEC = 10.0
+        const val MIN_DOPPLER_SPEED_MPS = 0.1f
+        const val MIN_FALLBACK_DELTA_SEC = 0.25
+        const val MAX_FALLBACK_DELTA_SEC = 15.0
+        private const val MAX_CONSECUTIVE_SPIKES = 3
     }
 }
 

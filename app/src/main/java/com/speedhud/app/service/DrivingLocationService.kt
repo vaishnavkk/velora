@@ -14,6 +14,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.location.Location
+import android.location.LocationListener
 import android.location.LocationManager
 import android.media.AudioManager
 import android.media.ToneGenerator
@@ -55,17 +56,20 @@ import com.speedhud.app.domain.ParkedStateTracker
 import com.speedhud.app.domain.RoadChangeDebouncer
 import com.speedhud.app.domain.SpeedFixSample
 import com.speedhud.app.domain.SpeedLimitEngine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.io.File
 import java.lang.ref.WeakReference
 import java.util.Locale
 
@@ -86,13 +90,20 @@ class DrivingLocationService : Service() {
 
     private var currentPrefs = UserHudPreferences()
     private var lastLocation: Location? = null
-    private var lastSpeedLocation: Location? = null
+    private var lastLiveSpeedLocation: Location? = null
     private var lookupJob: Job? = null
+    private var watchdogJob: Job? = null
     private var offlineRoadRepo: OfflineSqliteRoadRepository? = null
     private var lastOsmRoadContext: OsmRoadContext? = null
     private var lastLookupFailed: Boolean = false
     private var currentLiveSpeedKmh: Int = 0
     private var isLocationUpdatesActive: Boolean = false
+    private var isFallbackLocationActive: Boolean = false
+    private var lastFusedFixElapsedMs: Long = 0L
+    private var lastStartId: Int = 0
+
+    @Volatile
+    private var isServiceDestroyed: Boolean = false
 
     private var lastAlertBeepMs: Long = 0L
     private var lastSpokenLimitKmh: Int? = null
@@ -109,9 +120,21 @@ class DrivingLocationService : Service() {
                 stopTrackingAndCleanup("Location permission revoked")
                 return
             }
-            val location = result.lastLocation ?: return
-            handleLocationUpdate(location)
+            lastFusedFixElapsedMs = SystemClock.elapsedRealtime()
+            stopFallbackLocationUpdates()
+            val fixes = result.locations.ifEmpty { listOfNotNull(result.lastLocation) }
+            for (location in fixes) {
+                handleLocationUpdate(location)
+            }
         }
+    }
+
+    private val fallbackLocationListener = LocationListener { location ->
+        if (!hasLocationPermission()) {
+            stopTrackingAndCleanup("Location permission revoked")
+            return@LocationListener
+        }
+        handleLocationUpdate(location)
     }
 
     override fun onCreate() {
@@ -194,6 +217,7 @@ class DrivingLocationService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
         when (intent?.action) {
             ACTION_STOP -> {
                 stopTrackingAndCleanup()
@@ -216,7 +240,7 @@ class DrivingLocationService : Service() {
                     statusMessage = "Location permission required",
                 )
             }
-            stopSelf()
+            stopSelfResult(lastStartId)
             return START_NOT_STICKY
         }
 
@@ -225,7 +249,7 @@ class DrivingLocationService : Service() {
         if (!wasTracking) {
             lastOsmRoadContext = null
             lastLocation = null
-            lastSpeedLocation = null
+            lastLiveSpeedLocation = null
             lastLookupFailed = false
             currentLiveSpeedKmh = 0
             lastSpokenLimitKmh = null
@@ -260,7 +284,7 @@ class DrivingLocationService : Service() {
                 statusMessage = if (gpsEnabled) "Acquiring GPS signal..." else "GPS is Off · Enable Location",
             )
         }
-        startLocationUpdates()
+        startLocationUpdates(forceRestart = !wasTracking)
         syncOverlayPopup()
         return START_STICKY
     }
@@ -279,12 +303,15 @@ class DrivingLocationService : Service() {
     }
 
     override fun onDestroy() {
+        isServiceDestroyed = true
         if (activeServiceRef.get() === this) {
             activeServiceRef = WeakReference(null)
         }
         isLocationUpdatesActive = false
-        flushActiveOverspeedEpisode()
-        runCatching { overlayPopupManager.hide() }
+        stopSilenceWatchdog()
+        stopFallbackLocationUpdates()
+        flushActiveOverspeedEpisodeAsync()
+        runCatching { overlayPopupManager.destroy() }
         runCatching { fusedLocationClient.removeLocationUpdates(locationCallback) }
         debugSimReceiver?.let { receiver ->
             runCatching { unregisterReceiver(receiver) }
@@ -300,7 +327,7 @@ class DrivingLocationService : Service() {
         offlineRoadRepo = null
         lastOsmRoadContext = null
         lastLocation = null
-        lastSpeedLocation = null
+        lastLiveSpeedLocation = null
         currentLiveSpeedKmh = 0
         parkedTracker.reset()
         overspeedTracker.reset()
@@ -327,6 +354,7 @@ class DrivingLocationService : Service() {
                 isParked = false,
                 currentSpeedKmh = 0,
                 isOverspeeding = false,
+                activeZoneAlert = null,
                 statusMessage = "Ready",
             )
         }
@@ -336,9 +364,16 @@ class DrivingLocationService : Service() {
     private fun initAudioAndTts() {
         runCatching {
             tts = TextToSpeech(applicationContext) { status ->
+                if (isServiceDestroyed) {
+                    runCatching { tts?.shutdown() }
+                    tts = null
+                    ttsReady = false
+                    return@TextToSpeech
+                }
                 if (status == TextToSpeech.SUCCESS) {
                     val result = tts?.setLanguage(Locale("en", "IN"))
-                    ttsReady = result != TextToSpeech.LANG_MISSING_DATA &&
+                    ttsReady = result != null &&
+                        result != TextToSpeech.LANG_MISSING_DATA &&
                         result != TextToSpeech.LANG_NOT_SUPPORTED
                 }
             }
@@ -384,24 +419,32 @@ class DrivingLocationService : Service() {
         )
     }
 
-    private fun startLocationUpdates() {
-        if (isLocationUpdatesActive) return
+    private fun startLocationUpdates(forceRestart: Boolean = false) {
+        if (isLocationUpdatesActive && !forceRestart) return
         if (!hasLocationPermission()) {
             stopTrackingAndCleanup("Location permission required")
             return
         }
+        if (forceRestart && isLocationUpdatesActive) {
+            runCatching { fusedLocationClient.removeLocationUpdates(locationCallback) }
+            isLocationUpdatesActive = false
+        }
         val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, GPS_INTERVAL_MS)
-            .setMinUpdateIntervalMillis(GPS_INTERVAL_MS)
+            .setMinUpdateIntervalMillis(MIN_GPS_INTERVAL_MS)
             .setMaxUpdateDelayMillis(0L)
+            .setMinUpdateDistanceMeters(0f)
+            .setWaitForAccurateLocation(false)
             .build()
 
         try {
+            lastFusedFixElapsedMs = SystemClock.elapsedRealtime()
             fusedLocationClient.requestLocationUpdates(
                 request,
                 locationCallback,
                 Looper.getMainLooper(),
             )
             isLocationUpdatesActive = true
+            startSilenceWatchdog()
         } catch (se: SecurityException) {
             isLocationUpdatesActive = false
             stopTrackingAndCleanup("Location permission revoked")
@@ -409,6 +452,54 @@ class DrivingLocationService : Service() {
             isLocationUpdatesActive = false
             stopTrackingAndCleanup("Location error: ${err.message ?: "unavailable"}")
         }
+    }
+
+    private fun startSilenceWatchdog() {
+        watchdogJob?.cancel()
+        watchdogJob = serviceScope.launch {
+            while (isActive && _hudState.value.isTracking) {
+                delay(WATCHDOG_CHECK_INTERVAL_MS)
+                if (!_hudState.value.isTracking || parkedTracker.isParked) continue
+                val silenceMs = SystemClock.elapsedRealtime() - lastFusedFixElapsedMs
+                if (silenceMs > FUSED_SILENCE_TIMEOUT_MS && !isFallbackLocationActive) {
+                    startFallbackLocationUpdates()
+                }
+            }
+        }
+    }
+
+    private fun stopSilenceWatchdog() {
+        watchdogJob?.cancel()
+        watchdogJob = null
+    }
+
+    private fun startFallbackLocationUpdates() {
+        if (isFallbackLocationActive || !hasLocationPermission()) return
+        val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
+        var registered = false
+        for (provider in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
+            if (!runCatching { lm.allProviders.contains(provider) }.getOrDefault(false)) continue
+            try {
+                lm.requestLocationUpdates(
+                    provider,
+                    GPS_INTERVAL_MS,
+                    0f,
+                    fallbackLocationListener,
+                    Looper.getMainLooper(),
+                )
+                registered = true
+            } catch (_: SecurityException) {
+            } catch (_: Throwable) {
+            }
+        }
+        isFallbackLocationActive = registered
+    }
+
+    private fun stopFallbackLocationUpdates() {
+        if (!isFallbackLocationActive) return
+        isFallbackLocationActive = false
+        val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
+        runCatching { lm.removeUpdates(fallbackLocationListener) }
     }
 
     private fun handleLocationUpdate(
@@ -419,6 +510,11 @@ class DrivingLocationService : Service() {
         if (!_hudState.value.isTracking) return
 
         val fixTimeMs = if (location.time > 0L) location.time else nowMs
+        val fixElapsedNanos = if (location.elapsedRealtimeNanos > 0L) {
+            location.elapsedRealtimeNanos
+        } else {
+            SystemClock.elapsedRealtimeNanos()
+        }
         val sample = SpeedFixSample(
             latitude = location.latitude,
             longitude = location.longitude,
@@ -427,14 +523,27 @@ class DrivingLocationService : Service() {
             speedMps = location.speed,
             hasAccuracy = location.hasAccuracy(),
             accuracyMeters = location.accuracy,
+            elapsedRealtimeNanos = fixElapsedNanos,
         )
-        val prevDistanceMeters = lastSpeedLocation?.distanceTo(location)?.toDouble()
+        val prevDistanceMeters = lastLiveSpeedLocation?.distanceTo(location)?.toDouble()
         val speedEval = speedProcessor.process(sample, prevDistanceMeters)
+
+        Log.d(
+            "VeloraSpeed",
+            "provider=${location.provider} lat=${location.latitude} lon=${location.longitude} " +
+                "acc=${if (location.hasAccuracy()) location.accuracy else -1f} " +
+                "hasSpeed=${location.hasSpeed()} speed=${location.speed} " +
+                "elapsedMs=${fixElapsedNanos / 1_000_000L} computedKmh=${speedEval.speedKmh} " +
+                "rejected=${speedEval.rejectedReason ?: "none"}",
+        )
+
         if (!speedEval.acceptedForSpeed) {
             return
         }
 
-        lastSpeedLocation = location
+        if (speedEval.rejectedReason == null) {
+            lastLiveSpeedLocation = location
+        }
         lastLocation = location
         val speedKmh = speedEval.speedKmh
         currentLiveSpeedKmh = speedKmh
@@ -451,23 +560,17 @@ class DrivingLocationService : Service() {
             lookupError = if (lastLookupFailed) "Network unavailable" else null,
             retainPreviousLimitOnError = lastLookupFailed,
         )
-        syncOverlayPopup()
 
-        // Pause road lookups while parked or when GPS accuracy > 45 m
+        // Pause road lookups while parked or when GPS accuracy > 50 m
         if (parkedTracker.isParked || !speedEval.acceptedForRoadMatching) {
             return
         }
 
-        val insideKerala = OfflineSqliteRoadRepository.isInsideKeralaBounds(
-            location.latitude,
-            location.longitude,
-        )
-        val shouldQuery = insideKerala ||
-            fastSim ||
+        val shouldQuery = fastSim ||
             (lookupJob == null || lookupJob?.isActive == false) ||
             justResumedFromPark
         if (shouldQuery) {
-            if (justResumedFromPark || insideKerala) {
+            if (justResumedFromPark) {
                 lookupJob?.cancel()
             }
             lookupJob = serviceScope.launch {
@@ -476,7 +579,7 @@ class DrivingLocationService : Service() {
                 } else {
                     null
                 }
-                val lookupResult = runCatching {
+                val roadResult: Result<OsmRoadContext?> = try {
                     var roadContext = if (fastSim && isDebugBuild()) {
                         virtualRouteFallback(location.latitude, location.longitude, bearing)
                     } else {
@@ -489,18 +592,21 @@ class DrivingLocationService : Service() {
                     if (roadContext == null && isDebugBuild() && location.provider == VIRTUAL_PROVIDER) {
                         roadContext = virtualRouteFallback(location.latitude, location.longitude, bearing)
                     }
-                    roadContext
+                    Result.success(roadContext)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Throwable) {
+                    Result.failure(err)
                 }
 
                 if (!_hudState.value.isTracking) return@launch
 
-                lookupResult.onSuccess { roadContext ->
+                roadResult.onSuccess { roadContext ->
                     lastLookupFailed = false
                     val evalLocation = lastLocation ?: location
                     val debouncedRoad = applyRoadDebounce(evalLocation, roadContext)
                     lastOsmRoadContext = debouncedRoad
                     recomputeHudState(lastLocation, debouncedRoad, null, retainPreviousLimitOnError = false)
-                    syncOverlayPopup()
                 }.onFailure { err ->
                     lastLookupFailed = true
                     recomputeHudState(
@@ -509,7 +615,6 @@ class DrivingLocationService : Service() {
                         lookupError = err.message ?: "Lookup error",
                         retainPreviousLimitOnError = true,
                     )
-                    syncOverlayPopup()
                 }
             }
         }
@@ -656,7 +761,6 @@ class DrivingLocationService : Service() {
             val keptRoadName = when {
                 roadInfo != null -> resolution.roadName
                 retainPreviousLimitOnError && prev.speedLimitKmh != null -> prev.roadName
-                location == null -> "Local Street"
                 else -> "Local Street"
             }
             val keptRoadRef = if (roadInfo != null) {
@@ -774,6 +878,8 @@ class DrivingLocationService : Service() {
 
         val speedKmh = readDoubleExtra(intent, EXTRA_SPEED_KMH).let { if (it.isNaN()) 0f else it.toFloat() }
         val bearing = readDoubleExtra(intent, EXTRA_BEARING).let { if (it.isNaN()) 0f else it.toFloat() }
+        val accuracyVal = readDoubleExtra(intent, EXTRA_ACCURACY).let { if (it.isNaN()) 4.5f else it.toFloat() }
+        val hasSpeedFlag = intent.getBooleanExtra(EXTRA_HAS_SPEED, true)
         val fastSim = intent.getBooleanExtra(EXTRA_FAST_SIM, false)
 
         _hudState.update { it.copy(isTracking = true) }
@@ -781,9 +887,11 @@ class DrivingLocationService : Service() {
         val simLocation = Location(VIRTUAL_PROVIDER).apply {
             latitude = lat
             longitude = lon
-            speed = (speedKmh / 3.6f).coerceAtLeast(0f)
+            if (hasSpeedFlag) {
+                speed = (speedKmh / 3.6f).coerceAtLeast(0f)
+            }
             this.bearing = bearing
-            accuracy = 4.5f
+            accuracy = accuracyVal
             time = System.currentTimeMillis()
             elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
         }
@@ -927,17 +1035,21 @@ class DrivingLocationService : Service() {
         return fine || coarse
     }
 
-    private fun flushActiveOverspeedEpisode() {
+    private fun flushActiveOverspeedEpisodeAsync() {
         val pending = overspeedTracker.flush() ?: return
         if (::overspeedLogRepository.isInitialized) {
-            runCatching {
-                _overspeedEvents.value = overspeedLogRepository.recordEvent(pending)
+            CoroutineScope(SupervisorJob() + Dispatchers.IO + NonCancellable).launch {
+                runCatching {
+                    _overspeedEvents.value = overspeedLogRepository.recordEvent(pending)
+                }
             }
         }
     }
 
     private fun stopTracking(reason: String = "Ready") {
-        flushActiveOverspeedEpisode()
+        flushActiveOverspeedEpisodeAsync()
+        stopSilenceWatchdog()
+        stopFallbackLocationUpdates()
         runCatching { overlayPopupManager.hide() }
         runCatching { fusedLocationClient.removeLocationUpdates(locationCallback) }
         isLocationUpdatesActive = false
@@ -945,7 +1057,7 @@ class DrivingLocationService : Service() {
         lookupJob = null
         lastOsmRoadContext = null
         lastLocation = null
-        lastSpeedLocation = null
+        lastLiveSpeedLocation = null
         lastLookupFailed = false
         currentLiveSpeedKmh = 0
         lastSpokenLimitKmh = null
@@ -976,7 +1088,11 @@ class DrivingLocationService : Service() {
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.cancelAll()
         }
-        stopSelf()
+        if (lastStartId > 0) {
+            stopSelfResult(lastStartId)
+        } else {
+            stopSelf()
+        }
     }
 
     private fun createNotificationChannel() {
@@ -1033,14 +1149,18 @@ class DrivingLocationService : Service() {
         const val EXTRA_LON = "lon"
         const val EXTRA_SPEED_KMH = "speed_kmh"
         const val EXTRA_BEARING = "bearing"
+        const val EXTRA_ACCURACY = "accuracy"
+        const val EXTRA_HAS_SPEED = "has_speed"
         const val EXTRA_FAST_SIM = "fast_sim"
 
         private const val NOTIFICATION_ID = 1001
         private const val GPS_INTERVAL_MS = 500L
+        private const val MIN_GPS_INTERVAL_MS = 250L
+        private const val WATCHDOG_CHECK_INTERVAL_MS = 2_000L
+        private const val FUSED_SILENCE_TIMEOUT_MS = 4_000L
         private const val ALERT_BEEP_COOLDOWN_MS = 10_000L
         private const val BEARING_MIN_SPEED_KMH = 8
         private const val VIRTUAL_PROVIDER = "virtual_route"
-        private const val ROAD_CACHE_FILE = "road_cache.json"
 
         @Volatile
         var isAppInForeground: Boolean = true
@@ -1115,6 +1235,7 @@ class DrivingLocationService : Service() {
         }
 
         fun syncPreferencesPreview(prefs: UserHudPreferences, engine: SpeedLimitEngine) {
+            if (activeServiceRef.get() != null) return
             _hudState.update { prev ->
                 val state = when (prefs.regionPreference) {
                     RegionPreference.KL -> StateCode.KL

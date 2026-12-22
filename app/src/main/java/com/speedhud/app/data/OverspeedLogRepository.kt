@@ -6,6 +6,7 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 class OverspeedLogRepository(
     private val logFile: File,
@@ -14,9 +15,10 @@ class OverspeedLogRepository(
 
     private val json = Json { ignoreUnknownKeys = true }
     private val listSerializer = ListSerializer(OverspeedEvent.serializer())
+    private val fileLock: Any
+        get() = FILE_LOCKS.computeIfAbsent(logFile.canonicalPath) { Any() }
 
-    @Synchronized
-    fun loadEvents(nowMs: Long = System.currentTimeMillis()): List<OverspeedEvent> {
+    fun loadEvents(nowMs: Long = System.currentTimeMillis()): List<OverspeedEvent> = synchronized(fileLock) {
         if (!logFile.exists()) return emptyList()
         var corrupted = false
         val parsed = runCatching {
@@ -33,11 +35,10 @@ class OverspeedLogRepository(
         return valid
     }
 
-    @Synchronized
     fun recordEvent(
         event: OverspeedEvent,
         nowMs: Long = System.currentTimeMillis(),
-    ): List<OverspeedEvent> {
+    ): List<OverspeedEvent> = synchronized(fileLock) {
         val current = loadEvents(nowMs)
             .filterNot { it.id == event.id }
         val updated = pruneExpired(current + event, nowMs)
@@ -45,8 +46,7 @@ class OverspeedLogRepository(
         return updated
     }
 
-    @Synchronized
-    fun clearAll() {
+    fun clearAll() = synchronized(fileLock) {
         runCatching {
             if (logFile.exists()) {
                 logFile.writeText("[]")
@@ -73,6 +73,7 @@ class OverspeedLogRepository(
     companion object {
         const val LOG_FILE_NAME = "overspeed_log.json"
         const val RETENTION_MS = 72L * 60L * 60L * 1000L
+        private val FILE_LOCKS = ConcurrentHashMap<String, Any>()
     }
 }
 

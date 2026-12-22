@@ -63,14 +63,6 @@ class PreferencesRepository(private val context: Context) {
         context.hudDataStore.edit { it[Keys.VEHICLE_CLASS] = vehicleClass.name }
     }
 
-    suspend fun setRegionPreference(regionPreference: RegionPreference) {
-        context.hudDataStore.edit { it[Keys.REGION_PREF] = regionPreference.name }
-    }
-
-    suspend fun setUseToleranceBuffer(enabled: Boolean) {
-        context.hudDataStore.edit { it[Keys.USE_TOLERANCE_BUFFER] = enabled }
-    }
-
     suspend fun setHudMirrorMode(enabled: Boolean) {
         context.hudDataStore.edit { it[Keys.HUD_MIRROR_MODE] = enabled }
     }

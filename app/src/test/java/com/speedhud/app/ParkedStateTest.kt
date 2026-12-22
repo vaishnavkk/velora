@@ -21,6 +21,11 @@ class ParkedStateTest {
         // 2 minutes later still stopped at signal
         tracker.update(speedKmh = 2, latitude = 10.0247, longitude = 76.3079, nowMs = startMs + 120_000L)
         assertFalse(tracker.isParked)
+
+        // Crawling at 5 km/h in bus traffic resets the stationary timer
+        tracker.update(speedKmh = 5, latitude = 10.0247, longitude = 76.3079, nowMs = startMs + 150_000L)
+        assertNull(tracker.stationarySinceMs)
+        assertFalse(tracker.isParked)
     }
 
     @Test

@@ -386,7 +386,7 @@ class SpeedLimitEngineTest {
 
     @Test
     fun overpassParserHandlesBearingAdminLevelsAndDividedLanes() {
-        val query = OverpassRoadLookupRepository.buildOverpassQuery(13.082700, 80.270700)
+        val query = OverpassRoadLookupRepository.buildCorridorOverpassQuery(13.082700, 80.270700)
         assertTrue(query.contains("way(around:2000,13.082700,80.270700)"))
         assertTrue(query.contains("nwr(around:2000,13.082700,80.270700)"))
         assertTrue(query.contains("is_in(13.082700,80.270700)->.a"))

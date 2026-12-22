@@ -33,17 +33,6 @@ class OverlayPopupManager(private val context: Context) {
     private var snapAnimator: ValueAnimator? = null
     private var isHiding: Boolean = false
 
-    val isVisible: Boolean
-        get() = popupView?.isAttachedToWindow == true && !isHiding
-
-    fun update(state: DrivingHudState) {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            showOrUpdate(state)
-        } else {
-            mainHandler.post { showOrUpdate(state) }
-        }
-    }
-
     fun showOrUpdate(state: DrivingHudState) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post { showOrUpdate(state) }
@@ -58,6 +47,8 @@ class OverlayPopupManager(private val context: Context) {
             val existing = popupView
             if (existing != null) {
                 if (!existing.isAttachedToWindow) {
+                    snapAnimator?.cancel()
+                    snapAnimator = null
                     runCatching { windowManager.removeViewImmediate(existing) }
                     popupView = null
                     layoutParams = null
@@ -160,6 +151,24 @@ class OverlayPopupManager(private val context: Context) {
                     }
                 }
                 .start()
+        }
+    }
+
+    fun destroy() {
+        mainHandler.removeCallbacksAndMessages(null)
+        snapAnimator?.cancel()
+        snapAnimator = null
+        val view = popupView
+        popupView = null
+        layoutParams = null
+        isHiding = false
+        if (view != null) {
+            runCatching {
+                view.animate().cancel()
+                if (view.isAttachedToWindow) {
+                    windowManager.removeViewImmediate(view)
+                }
+            }
         }
     }
 

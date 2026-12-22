@@ -4,5 +4,4 @@
     <string name="notification_channel_id">driving_hud_channel</string>
     <string name="notification_channel_name">Velora Speed Monitor</string>
     <string name="notification_title">Velora · Active</string>
-    <string name="notification_text">Monitoring road speed limit via GPS</string>
 </resources>

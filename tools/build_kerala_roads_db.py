@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import re
 import sqlite3
@@ -103,24 +102,6 @@ MUNICIPAL_POSITIVE_KEYWORDS = (
     "municipality",
     "municipal",
     "town panchayat",
-)
-MAJOR_KERALA_CITIES = (
-    "Thiruvananthapuram",
-    "Trivandrum",
-    "Kollam",
-    "Kochi",
-    "Ernakulam",
-    "Thrissur",
-    "Kozhikode",
-    "Calicut",
-    "Kannur",
-    "Palakkad",
-    "Alappuzha",
-    "Kottayam",
-    "Malappuram",
-    "Thalassery",
-    "Kasaragod",
-    "Pathanamthitta",
 )
 
 
@@ -469,7 +450,6 @@ def build_from_pbf(pbf_path: Path, db_path: Path) -> None:
     kerala_state_way_ids: List[int] = []
 
     # First locate Kerala state relation & municipal relations + classified roads
-    raw_relations: List[Tuple[int, Dict[str, str], List[Tuple[int, str, int]]]] = []
     all_way_nodes_by_id: Dict[int, List[int]] = {}
     needed_node_ids: Set[int] = set()
 

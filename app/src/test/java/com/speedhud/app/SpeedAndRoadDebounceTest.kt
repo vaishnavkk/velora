@@ -79,30 +79,62 @@ class SpeedAndRoadDebounceTest {
         assertTrue(eval3.acceptedForSpeed)
         assertEquals(0, eval3.speedKmh)
 
-        // Doppler noise <= 0.5 m/s inside train/metro falls back to displacement/time speed
+        // Doppler noise <= 0.1 m/s inside bus/train falls back to monotonic displacement/time speed
         val fix4 = SpeedFixSample(
             latitude = 10.000300,
             longitude = 76.300000,
             timeMs = 7_000L,
             hasSpeed = true,
-            speedMps = 0.3f, // <= 0.5 m/s ignored in favor of displacement
+            speedMps = 0.05f, // <= 0.1 m/s ignored in favor of displacement
             hasAccuracy = true,
             accuracyMeters = 55f,
+            elapsedRealtimeNanos = 7_000_000_000L,
         )
         val eval4 = processor.process(fix4, distanceFromPreviousMeters = 30.0) // 30m / 2s = 54 km/h
         assertTrue(eval4.acceptedForSpeed)
         assertFalse(eval4.acceptedForRoadMatching)
         assertEquals(54, eval4.speedKmh)
 
-        // Doppler speed when available (> 0.5 m/s) takes precedence
+        // Sub-250ms burst fix must NOT overwrite previousFix anchor or wipe speed to 0
+        val burstFix = SpeedFixSample(
+            latitude = 10.000310,
+            longitude = 76.300000,
+            timeMs = 7_100L,
+            hasSpeed = false,
+            speedMps = 0f,
+            hasAccuracy = true,
+            accuracyMeters = 60f,
+            elapsedRealtimeNanos = 7_100_000_000L,
+        )
+        val burstEval = processor.process(burstFix, distanceFromPreviousMeters = 1.0)
+        assertTrue(burstEval.acceptedForSpeed)
+        assertEquals(54, burstEval.speedKmh)
+
+        // Next fix 1.0s after fix4 computes cleanly from fix4 anchor even when timeMs is stale
+        val postBurst = SpeedFixSample(
+            latitude = 10.000435,
+            longitude = 76.300000,
+            timeMs = 6_000L, // wall-clock went backward; elapsedRealtimeNanos is monotonic
+            hasSpeed = false,
+            speedMps = 0f,
+            hasAccuracy = true,
+            accuracyMeters = 60f,
+            elapsedRealtimeNanos = 8_000_000_000L,
+        )
+        val postBurstEval = processor.process(postBurst, distanceFromPreviousMeters = 15.0) // 15m / 1s = 54 km/h
+        assertTrue(postBurstEval.acceptedForSpeed)
+        assertEquals(54, postBurstEval.speedKmh)
+
+        // Doppler speed when available (> 0.1 m/s) takes precedence
         val fix5 = SpeedFixSample(
             latitude = 10.000450,
             longitude = 76.300000,
-            timeMs = 8_000L,
+            timeMs = 9_000L,
             hasSpeed = true,
             speedMps = 18f, // 65 km/h
             hasAccuracy = true,
             accuracyMeters = 12f,
+            elapsedRealtimeNanos = 9_000_000_000L,
         )
         val eval5 = processor.process(fix5, distanceFromPreviousMeters = 2.0)
         assertTrue(eval5.acceptedForSpeed)
@@ -113,11 +145,12 @@ class SpeedAndRoadDebounceTest {
         val spike = SpeedFixSample(
             latitude = 10.010000,
             longitude = 76.300000,
-            timeMs = 9_000L,
+            timeMs = 10_000L,
             hasSpeed = false,
             speedMps = 0f,
             hasAccuracy = true,
             accuracyMeters = 20f,
+            elapsedRealtimeNanos = 10_000_000_000L,
         )
         val spikeEval = processor.process(spike, distanceFromPreviousMeters = 300.0) // 1080 km/h
         assertFalse(spikeEval.acceptedForSpeed)
@@ -126,10 +159,10 @@ class SpeedAndRoadDebounceTest {
     }
 
     @Test
-    fun mediumAccuracyUpdatesLiveSpeedWhileRoadMatchingIgnoresAbove45m() {
+    fun mediumAccuracyUpdatesLiveSpeedWhileRoadMatchingIgnoresAbove50m() {
         val processor = LiveSpeedProcessor()
 
-        // 60 m accuracy: updates live speed, skips road matching
+        // 60 m accuracy: updates live speed (<= 150 m), skips road matching (> 50 m)
         val fix60m = SpeedFixSample(
             latitude = 10.0200,
             longitude = 76.3100,
@@ -138,26 +171,44 @@ class SpeedAndRoadDebounceTest {
             speedMps = 20f, // 72 km/h
             hasAccuracy = true,
             accuracyMeters = 60f,
+            elapsedRealtimeNanos = 10_000_000_000L,
         )
         val eval60 = processor.process(fix60m)
         assertTrue(eval60.acceptedForSpeed)
         assertFalse(eval60.acceptedForRoadMatching)
         assertEquals(72, eval60.speedKmh)
 
-        // 120 m accuracy (> 100 m): rejected completely, keeps previous speed
+        // 120 m accuracy inside bus/train (<= 150 m): STILL updates live speed, skips road matching
         val fix120m = SpeedFixSample(
-            latitude = 10.0210,
+            latitude = 10.0205,
             longitude = 76.3100,
             timeMs = 11_000L,
             hasSpeed = true,
-            speedMps = 5f,
+            speedMps = 12f, // 43 km/h
             hasAccuracy = true,
             accuracyMeters = 120f,
+            elapsedRealtimeNanos = 11_000_000_000L,
         )
         val eval120 = processor.process(fix120m)
-        assertFalse(eval120.acceptedForSpeed)
+        assertTrue(eval120.acceptedForSpeed)
         assertFalse(eval120.acceptedForRoadMatching)
-        assertEquals(72, eval120.speedKmh)
+        assertEquals(43, eval120.speedKmh)
+
+        // 170 m accuracy (> 150 m): rejected completely, keeps previous speed
+        val fix170m = SpeedFixSample(
+            latitude = 10.0210,
+            longitude = 76.3100,
+            timeMs = 12_000L,
+            hasSpeed = true,
+            speedMps = 5f,
+            hasAccuracy = true,
+            accuracyMeters = 170f,
+            elapsedRealtimeNanos = 12_000_000_000L,
+        )
+        val eval170 = processor.process(fix170m)
+        assertFalse(eval170.acceptedForSpeed)
+        assertFalse(eval170.acceptedForRoadMatching)
+        assertEquals(43, eval170.speedKmh)
     }
 
     @Test

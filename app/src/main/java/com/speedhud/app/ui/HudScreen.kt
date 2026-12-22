@@ -78,7 +78,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -589,12 +591,11 @@ fun NumberFlowText(
 ) {
     val sanitized = value.coerceAtLeast(0)
     val digitsStr = sanitized.toString()
-    val dirTracker = remember { intArrayOf(sanitized, 1) }
-    if (sanitized != dirTracker[0]) {
-        dirTracker[1] = if (sanitized >= dirTracker[0]) 1 else -1
-        dirTracker[0] = sanitized
+    var prevValue by remember { mutableIntStateOf(sanitized) }
+    val isIncreasing = sanitized >= prevValue
+    SideEffect {
+        prevValue = sanitized
     }
-    val isIncreasing = dirTracker[1] >= 0
 
     val slotCount = maxOf(3, digitsStr.length)
     val edgeMaskBrush = remember {
@@ -617,39 +618,41 @@ fun NumberFlowText(
             },
     ) {
         for (place in (slotCount - 1) downTo 0) {
-            val charIndex = digitsStr.length - 1 - place
-            val digitChar = if (charIndex >= 0) digitsStr[charIndex] else null
-            val rollSpring = spring<IntOffset>(dampingRatio = 0.85f, stiffness = 500f)
+            key(place) {
+                val charIndex = digitsStr.length - 1 - place
+                val digitChar = if (charIndex >= 0) digitsStr[charIndex] else null
+                val rollSpring = spring<IntOffset>(dampingRatio = 0.85f, stiffness = 500f)
 
-            AnimatedVisibility(
-                visible = digitChar != null,
-                enter = expandHorizontally(spring(dampingRatio = 0.85f, stiffness = 500f)) +
-                    slideInVertically(rollSpring) { if (isIncreasing) it / 2 else -it / 2 } +
-                    fadeIn(tween(140)),
-                exit = shrinkHorizontally(spring(dampingRatio = 0.85f, stiffness = 500f)) +
-                    slideOutVertically(rollSpring) { if (isIncreasing) -it / 2 else it / 2 } +
-                    fadeOut(tween(110)),
-            ) {
-                AnimatedContent(
-                    targetState = digitChar ?: ' ',
-                    transitionSpec = {
-                        (slideInVertically(rollSpring) { if (isIncreasing) it else -it } + fadeIn(tween(130)))
-                            .togetherWith(
-                                slideOutVertically(rollSpring) { if (isIncreasing) -it else it } + fadeOut(tween(110)),
-                            )
-                    },
-                    label = "numberFlowDigit_$place",
-                ) { ch ->
-                    Text(
-                        text = ch.toString(),
-                        style = TextStyle(
-                            fontSize = fontSize,
-                            fontWeight = fontWeight,
-                            color = color,
-                            fontFeatureSettings = "tnum",
-                            textAlign = TextAlign.Center,
-                        ),
-                    )
+                AnimatedVisibility(
+                    visible = digitChar != null,
+                    enter = expandHorizontally(spring(dampingRatio = 0.85f, stiffness = 500f)) +
+                        slideInVertically(rollSpring) { if (isIncreasing) it / 2 else -it / 2 } +
+                        fadeIn(tween(140)),
+                    exit = shrinkHorizontally(spring(dampingRatio = 0.85f, stiffness = 500f)) +
+                        slideOutVertically(rollSpring) { if (isIncreasing) -it / 2 else it / 2 } +
+                        fadeOut(tween(110)),
+                ) {
+                    AnimatedContent(
+                        targetState = digitChar ?: ' ',
+                        transitionSpec = {
+                            (slideInVertically(rollSpring) { if (isIncreasing) it else -it } + fadeIn(tween(130)))
+                                .togetherWith(
+                                    slideOutVertically(rollSpring) { if (isIncreasing) -it else it } + fadeOut(tween(110)),
+                                )
+                        },
+                        label = "numberFlowDigit_$place",
+                    ) { ch ->
+                        Text(
+                            text = ch.toString(),
+                            style = TextStyle(
+                                fontSize = fontSize,
+                                fontWeight = fontWeight,
+                                color = color,
+                                fontFeatureSettings = "tnum",
+                                textAlign = TextAlign.Center,
+                            ),
+                        )
+                    }
                 }
             }
         }
@@ -663,11 +666,11 @@ private fun VeloraSpeedGauge(
     limitFontSize: TextUnit,
 ) {
     val limit = state.speedLimitKmh
-    val retainedLimitHolder = remember { intArrayOf(limit ?: 60) }
-    if (limit != null) {
-        retainedLimitHolder[0] = limit
+    var retainedLimit by remember { mutableIntStateOf(limit ?: 60) }
+    if (limit != null && limit != retainedLimit) {
+        SideEffect { retainedLimit = limit }
     }
-    val displayLimit = limit ?: retainedLimitHolder[0]
+    val displayLimit = limit ?: retainedLimit
     val inBuffer = isInToleranceBuffer(state)
 
     val ringColor by animateColorAsState(

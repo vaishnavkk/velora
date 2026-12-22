@@ -5,6 +5,7 @@ import android.database.sqlite.SQLiteDatabase
 import com.speedhud.app.data.model.OsmRoadContext
 import com.speedhud.app.data.model.RoadType
 import com.speedhud.app.data.model.StateCode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -51,8 +52,13 @@ class OfflineSqliteRoadRepository(
 ) : RoadLookupRepository {
 
     private val dbMutex = Mutex()
+    private val dbStateLock = Any()
+
+    @Volatile
     private var database: SQLiteDatabase? = null
-    private var dbInitAttempted: Boolean = false
+
+    @Volatile
+    private var isClosed: Boolean = false
 
     override suspend fun lookupRoad(
         latitude: Double,
@@ -65,50 +71,81 @@ class OfflineSqliteRoadRepository(
 
         val db = getOrOpenDatabase()
         if (db == null) {
-            return@withContext runCatching {
+            return@withContext try {
                 fallbackRepo.lookupRoad(latitude, longitude, bearingDegrees)
-            }.getOrNull()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
         }
 
-        val sqliteResult = runCatching {
-            queryLocalSqlite(db, latitude, longitude, bearingDegrees)
+        val sqliteResult = try {
+            synchronized(dbStateLock) {
+                if (isClosed || !db.isOpen) null
+                else Result.success(queryLocalSqlite(db, latitude, longitude, bearingDegrees))
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
-        if (sqliteResult.isSuccess) {
+
+        if (sqliteResult != null && sqliteResult.isSuccess) {
             return@withContext sqliteResult.getOrNull()
         }
 
-        // Corrupted DB on disk: wipe and re-copy cleanly once, otherwise fall back safely
+        // Corrupted or closed DB on disk: wipe and re-copy cleanly once, otherwise fall back safely
         resetCorruptedDatabaseCopy()
         val recoveredDb = getOrOpenDatabase()
         if (recoveredDb != null) {
-            runCatching {
-                return@withContext queryLocalSqlite(recoveredDb, latitude, longitude, bearingDegrees)
+            try {
+                synchronized(dbStateLock) {
+                    if (!isClosed && recoveredDb.isOpen) {
+                        return@withContext queryLocalSqlite(recoveredDb, latitude, longitude, bearingDegrees)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
             }
         }
-        runCatching { fallbackRepo.lookupRoad(latitude, longitude, bearingDegrees) }.getOrNull()
+
+        try {
+            fallbackRepo.lookupRoad(latitude, longitude, bearingDegrees)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun resetCorruptedDatabaseCopy() {
-        runCatching { database?.close() }
-        database = null
-        dbInitAttempted = false
+        synchronized(dbStateLock) {
+            runCatching { database?.close() }
+            database = null
+        }
         runCatching { File(context.filesDir, DB_FILE_NAME).delete() }
         runCatching { File(context.filesDir, DB_VERSION_FILE_NAME).delete() }
     }
 
     fun close() {
-        runCatching { database?.close() }
-        database = null
-        dbInitAttempted = false
+        synchronized(dbStateLock) {
+            isClosed = true
+            runCatching { database?.close() }
+            database = null
+        }
+        (fallbackRepo as? OverpassRoadLookupRepository)?.closeClient()
     }
 
     private suspend fun getOrOpenDatabase(): SQLiteDatabase? {
+        if (isClosed) return null
         database?.takeIf { it.isOpen }?.let { return it }
         return dbMutex.withLock {
+            if (isClosed) return@withLock null
             database?.takeIf { it.isOpen }?.let { return@withLock it }
-            if (dbInitAttempted) return@withLock database
 
-            dbInitAttempted = true
+            var opened: SQLiteDatabase? = null
             runCatching {
                 val dbFile = File(context.filesDir, DB_FILE_NAME)
                 val versionFile = File(context.filesDir, DB_VERSION_FILE_NAME)
@@ -126,13 +163,21 @@ class OfflineSqliteRoadRepository(
                     versionFile.writeText(DB_ASSET_VERSION)
                 }
 
-                database = SQLiteDatabase.openDatabase(
+                opened = SQLiteDatabase.openDatabase(
                     dbFile.path,
                     null,
                     SQLiteDatabase.OPEN_READONLY,
                 )
             }
-            database
+
+            synchronized(dbStateLock) {
+                if (isClosed) {
+                    runCatching { opened?.close() }
+                    return@withLock null
+                }
+                database = opened
+                database
+            }
         }
     }
 

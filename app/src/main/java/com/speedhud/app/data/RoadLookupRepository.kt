@@ -30,9 +30,8 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Abstraction for road metadata lookup at a GPS coordinate.
- * Kept as an interface so an offline SQLite database can replace Overpass later
- * without changing SpeedLimitEngine or UI code.
+ * Abstraction for road metadata lookup at a GPS coordinate, allowing offline SQLite
+ * and online Overpass repositories to share the same SpeedLimitEngine contract.
  */
 interface RoadLookupRepository {
     suspend fun lookupRoad(
@@ -93,7 +92,14 @@ class OverpassRoadLookupRepository(
 
     @Volatile
     private var memoryCache: CorridorCacheSnapshot? = null
+
+    @Volatile
     private var lastFailedRefreshMs: Long = 0L
+
+    fun closeClient() {
+        runCatching { client.dispatcher.executorService.shutdown() }
+        runCatching { client.connectionPool.evictAll() }
+    }
 
     override suspend fun lookupRoad(
         latitude: Double,
@@ -279,9 +285,6 @@ class OverpassRoadLookupRepository(
                 out tags;
             """.trimIndent()
         }
-
-        fun buildOverpassQuery(latitude: Double, longitude: Double): String =
-            buildCorridorOverpassQuery(latitude, longitude)
 
         fun parseCorridorSnapshot(
             jsonBody: String,
