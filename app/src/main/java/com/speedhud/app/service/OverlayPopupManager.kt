@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
@@ -24,55 +25,114 @@ import com.speedhud.app.MainActivity
 import com.speedhud.app.data.model.DrivingHudState
 import kotlin.math.abs
 
-class OverlayPopupManager(private val context: Context) {
+internal data class PopupRenderKey(
+    val limitKmh: Int?,
+    val isOverspeeding: Boolean,
+    val isSchoolZoneAhead: Boolean,
+    val inBuffer: Boolean,
+    val showSpeedInPopup: Boolean,
+    val displayedSpeedKmh: Int?,
+) {
+    companion object {
+        fun from(state: DrivingHudState, showSpeedInPopup: Boolean): PopupRenderKey {
+            val limit = state.speedLimitKmh
+            val inBuffer = limit != null && !state.isOverspeeding && state.currentSpeedKmh > limit
+            return PopupRenderKey(
+                limitKmh = limit,
+                isOverspeeding = state.isOverspeeding,
+                isSchoolZoneAhead = state.isSchoolZoneAhead,
+                inBuffer = inBuffer,
+                showSpeedInPopup = showSpeedInPopup,
+                displayedSpeedKmh = if (showSpeedInPopup) state.currentSpeedKmh else null,
+            )
+        }
+    }
+}
 
-    private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private var popupView: HudPopupView? = null
+/**
+ * Pure single-instance attachment state machine so tests can verify duplicate-view prevention
+ * without requiring an Android WindowManager.
+ */
+internal class SinglePopupAttachmentGuard {
+    var activeCount: Int = 0
+        private set
+
+    /**
+     * Returns true if a new overlay view must be added via addView, false if an existing view
+     * should simply be updated in place. Never permits > 1 attached view.
+     */
+    fun onShowOrUpdate(isCurrentlyAttached: Boolean): Boolean {
+        if (activeCount > 0 && isCurrentlyAttached) {
+            return false
+        }
+        activeCount = 1
+        return true
+    }
+
+    fun onHideOrDestroy() {
+        activeCount = 0
+    }
+}
+
+object OverlayPopupManager {
+
+    private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
+    private val attachmentGuard = SinglePopupAttachmentGuard()
+
+    @Volatile
+    private var overlayView: View? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private var snapAnimator: ValueAnimator? = null
-    private var isHiding: Boolean = false
+    private var attachedShowSpeed: Boolean? = null
 
-    fun showOrUpdate(state: DrivingHudState) {
+    fun showOrUpdate(
+        context: Context,
+        state: DrivingHudState,
+        showSpeedInPopup: Boolean = state.showSpeedInPopup,
+    ) {
+        val appContext = context.applicationContext
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainHandler.post { showOrUpdate(state) }
+            mainHandler.post { showOrUpdate(appContext, state, showSpeedInPopup) }
             return
         }
+
+        val wm = appContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
         runCatching {
-            if (!Settings.canDrawOverlays(context)) {
-                hide()
+            if (!Settings.canDrawOverlays(appContext)) {
+                hideInternal(wm)
                 return
             }
 
-            val existing = popupView
-            if (existing != null) {
-                if (!existing.isAttachedToWindow) {
-                    snapAnimator?.cancel()
-                    snapAnimator = null
-                    runCatching { windowManager.removeViewImmediate(existing) }
-                    popupView = null
-                    layoutParams = null
-                    isHiding = false
-                } else {
-                    if (isHiding) {
-                        isHiding = false
-                        existing.animate().cancel()
-                        existing.animate()
-                            .alpha(1f)
-                            .scaleX(1f)
-                            .scaleY(1f)
-                            .setDuration(180L)
-                            .setInterpolator(DecelerateInterpolator())
-                            .withEndAction(null)
-                            .start()
-                    }
-                    existing.updateState(state)
-                    return
+            val existing = overlayView as? HudPopupView
+            if (existing != null && !existing.isDismissed) {
+                attachmentGuard.onShowOrUpdate(isCurrentlyAttached = true)
+                existing.animate().cancel()
+                existing.alpha = 1f
+                existing.scaleX = 1f
+                existing.scaleY = 1f
+
+                val params = layoutParams
+                if (params != null && attachedShowSpeed != showSpeedInPopup) {
+                    params.width = dp(appContext, if (showSpeedInPopup) PILL_WIDTH_DP else BADGE_SIZE_DP).toInt()
+                    params.height = dp(appContext, if (showSpeedInPopup) PILL_HEIGHT_DP else BADGE_SIZE_DP).toInt()
+                    attachedShowSpeed = showSpeedInPopup
+                    wm.updateViewLayout(existing, params)
                 }
+                existing.updateState(state, showSpeedInPopup)
+                return
             }
 
-            val widthPx = dp(64f).toInt()
-            val heightPx = dp(64f).toInt()
+            if (existing != null) {
+                snapAnimator?.cancel()
+                snapAnimator = null
+                runCatching { wm.removeViewImmediate(existing) }
+                overlayView = null
+                layoutParams = null
+                attachedShowSpeed = null
+            }
+
+            val widthPx = dp(appContext, if (showSpeedInPopup) PILL_WIDTH_DP else BADGE_SIZE_DP).toInt()
+            val heightPx = dp(appContext, if (showSpeedInPopup) PILL_HEIGHT_DP else BADGE_SIZE_DP).toInt()
             val params = WindowManager.LayoutParams(
                 widthPx,
                 heightPx,
@@ -82,22 +142,23 @@ class OverlayPopupManager(private val context: Context) {
                 PixelFormat.TRANSLUCENT,
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
-                x = dp(12f).toInt()
-                y = dp(140f).toInt()
+                x = dp(appContext, 12f).toInt()
+                y = dp(appContext, 140f).toInt()
             }
 
-            val view = HudPopupView(context).apply {
+            val view = HudPopupView(appContext).apply {
                 alpha = 0f
                 scaleX = 0.85f
                 scaleY = 0.85f
-                updateState(state)
-                setOnTouchListener(createDragTouchListener(params, this))
+                updateState(state, showSpeedInPopup)
+                setOnTouchListener(createDragTouchListener(appContext, wm, params, this))
             }
 
-            windowManager.addView(view, params)
-            popupView = view
+            wm.addView(view, params)
+            attachmentGuard.onShowOrUpdate(isCurrentlyAttached = false)
+            overlayView = view
             layoutParams = params
-            isHiding = false
+            attachedShowSpeed = showSpeedInPopup
             view.animate()
                 .alpha(1f)
                 .scaleX(1f)
@@ -106,77 +167,52 @@ class OverlayPopupManager(private val context: Context) {
                 .setInterpolator(DecelerateInterpolator())
                 .start()
         }.onFailure {
-            popupView = null
+            attachmentGuard.onHideOrDestroy()
+            overlayView = null
             layoutParams = null
-            isHiding = false
+            attachedShowSpeed = null
         }
     }
 
-    fun hide() {
+    fun hide(context: Context? = null) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            mainHandler.post { hide() }
+            mainHandler.post { hide(context) }
             return
         }
-        runCatching {
-            val view = popupView ?: return
-            if (isHiding) return
-            isHiding = true
-            snapAnimator?.cancel()
-            snapAnimator = null
-
-            if (!view.isAttachedToWindow) {
-                popupView = null
-                layoutParams = null
-                isHiding = false
-                return
-            }
-
-            view.animate().cancel()
-            view.animate()
-                .alpha(0f)
-                .scaleX(0.85f)
-                .scaleY(0.85f)
-                .setDuration(180L)
-                .setInterpolator(DecelerateInterpolator())
-                .withEndAction {
-                    runCatching {
-                        if (popupView === view && isHiding) {
-                            popupView = null
-                            layoutParams = null
-                            isHiding = false
-                            if (view.isAttachedToWindow) {
-                                windowManager.removeView(view)
-                            }
-                        }
-                    }
-                }
-                .start()
-        }
+        val wm = context?.applicationContext?.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+            ?: overlayView?.context?.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        hideInternal(wm)
     }
 
-    fun destroy() {
+    fun destroy(context: Context? = null) {
         mainHandler.removeCallbacksAndMessages(null)
+        hide(context)
+    }
+
+    private fun hideInternal(wm: WindowManager?) {
         snapAnimator?.cancel()
         snapAnimator = null
-        val view = popupView
-        popupView = null
+        val view = overlayView as? HudPopupView
+        overlayView = null
         layoutParams = null
-        isHiding = false
+        attachedShowSpeed = null
+        attachmentGuard.onHideOrDestroy()
         if (view != null) {
+            view.isDismissed = true
             runCatching {
                 view.animate().cancel()
-                if (view.isAttachedToWindow) {
-                    windowManager.removeViewImmediate(view)
-                }
+                wm?.removeViewImmediate(view)
             }
         }
     }
 
     private fun createDragTouchListener(
+        appContext: Context,
+        wm: WindowManager,
         params: WindowManager.LayoutParams,
         view: View,
     ): View.OnTouchListener {
-        val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+        val touchSlop = ViewConfiguration.get(appContext).scaledTouchSlop
         var initialX = 0
         var initialY = 0
         var initialTouchX = 0f
@@ -202,29 +238,29 @@ class OverlayPopupManager(private val context: Context) {
                         dragging = true
                     }
                     if (dragging) {
-                        if (!Settings.canDrawOverlays(context)) {
-                            hide()
+                        if (!Settings.canDrawOverlays(appContext)) {
+                            hideInternal(wm)
                             return@OnTouchListener true
                         }
                         params.x = initialX + dx.toInt()
                         params.y = initialY + dy.toInt()
                         try {
-                            windowManager.updateViewLayout(view, params)
+                            wm.updateViewLayout(view, params)
                         } catch (_: SecurityException) {
-                            hide()
+                            hideInternal(wm)
                         } catch (_: WindowManager.BadTokenException) {
-                            hide()
+                            hideInternal(wm)
                         } catch (_: Throwable) {
-                            hide()
+                            hideInternal(wm)
                         }
                     }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (!dragging && event.actionMasked == MotionEvent.ACTION_UP) {
-                        openMainActivity()
+                        openMainActivity(appContext)
                     } else if (dragging) {
-                        snapToNearestEdge(view, params)
+                        snapToNearestEdge(appContext, wm, view, params)
                     }
                     true
                 }
@@ -233,16 +269,21 @@ class OverlayPopupManager(private val context: Context) {
         }
     }
 
-    private fun snapToNearestEdge(view: View, params: WindowManager.LayoutParams) {
+    private fun snapToNearestEdge(
+        appContext: Context,
+        wm: WindowManager,
+        view: View,
+        params: WindowManager.LayoutParams,
+    ) {
         runCatching {
-            val metrics = context.resources.displayMetrics
-            val marginPx = dp(12f).toInt()
+            val metrics = appContext.resources.displayMetrics
+            val marginPx = dp(appContext, 12f).toInt()
             val viewWidth = if (view.width > 0) view.width else params.width
             val viewHeight = if (view.height > 0) view.height else params.height
             val maxX = (metrics.widthPixels - viewWidth - marginPx).coerceAtLeast(marginPx)
-            val maxY = (metrics.heightPixels - viewHeight - dp(24f).toInt()).coerceAtLeast(marginPx)
+            val maxY = (metrics.heightPixels - viewHeight - dp(appContext, 24f).toInt()).coerceAtLeast(marginPx)
 
-            params.y = params.y.coerceIn(dp(24f).toInt(), maxY)
+            params.y = params.y.coerceIn(dp(appContext, 24f).toInt(), maxY)
             val targetX = if (params.x + viewWidth / 2 < metrics.widthPixels / 2) marginPx else maxX
 
             snapAnimator?.cancel()
@@ -250,20 +291,20 @@ class OverlayPopupManager(private val context: Context) {
                 duration = 240L
                 interpolator = DecelerateInterpolator()
                 addUpdateListener { anim ->
-                    if (popupView === view && view.isAttachedToWindow) {
-                        if (!Settings.canDrawOverlays(context)) {
-                            hide()
+                    if (overlayView === view && view.isAttachedToWindow) {
+                        if (!Settings.canDrawOverlays(appContext)) {
+                            hideInternal(wm)
                             return@addUpdateListener
                         }
                         params.x = anim.animatedValue as Int
                         try {
-                            windowManager.updateViewLayout(view, params)
+                            wm.updateViewLayout(view, params)
                         } catch (_: SecurityException) {
-                            hide()
+                            hideInternal(wm)
                         } catch (_: WindowManager.BadTokenException) {
-                            hide()
+                            hideInternal(wm)
                         } catch (_: Throwable) {
-                            hide()
+                            hideInternal(wm)
                         }
                     }
                 }
@@ -272,21 +313,30 @@ class OverlayPopupManager(private val context: Context) {
         }
     }
 
-    private fun openMainActivity() {
-        val intent = Intent(context, MainActivity::class.java).apply {
+    private fun openMainActivity(appContext: Context) {
+        val intent = Intent(appContext, MainActivity::class.java).apply {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP,
             )
         }
-        runCatching { context.startActivity(intent) }
+        runCatching { appContext.startActivity(intent) }
     }
 
-    private fun dp(value: Float): Float = value * context.resources.displayMetrics.density
+    private fun dp(context: Context, value: Float): Float =
+        value * context.resources.displayMetrics.density
+
+    private const val BADGE_SIZE_DP = 64f
+    private const val PILL_WIDTH_DP = 68f
+    private const val PILL_HEIGHT_DP = 94f
 
     private class HudPopupView(context: Context) : View(context) {
+        @Volatile
+        var isDismissed: Boolean = false
         private var currentState = DrivingHudState()
+        private var showSpeedInPopup = false
+        private var lastRenderKey: PopupRenderKey? = null
 
         private val density = context.resources.displayMetrics.density
 
@@ -326,6 +376,12 @@ class OverlayPopupManager(private val context: Context) {
             typeface = Typeface.DEFAULT_BOLD
             textSize = sp(19f)
         }
+        private val speedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+            textSize = sp(12.5f)
+        }
         private val badgeFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
         }
@@ -340,25 +396,34 @@ class OverlayPopupManager(private val context: Context) {
             style = Paint.Style.FILL
         }
 
+        private val pillRect = RectF()
         private val innerClipPath = Path()
         private val badgePath = Path()
 
         private val silverWhite = Color.parseColor("#F5F7FA")
         private val signalCrimson = Color.parseColor("#FF2D2D")
         private val zoneAmber = Color.parseColor("#FF9F0A")
+        private val schoolYellow = Color.parseColor("#FFD60A")
 
         private var displayedRingColor: Int = silverWhite
         private var targetRingColor: Int = silverWhite
         private var colorAnimator: ValueAnimator? = null
 
-        fun updateState(state: DrivingHudState) {
+        fun updateState(state: DrivingHudState, showSpeed: Boolean) {
+            val nextKey = PopupRenderKey.from(state, showSpeed)
+            if (nextKey == lastRenderKey && colorAnimator?.isRunning != true) {
+                return
+            }
+            lastRenderKey = nextKey
             currentState = state
-            val limit = state.speedLimitKmh
+            showSpeedInPopup = showSpeed
+
+            val limit = nextKey.limitKmh
             if (limit != null) {
-                val inBuffer = !state.isOverspeeding && state.currentSpeedKmh > limit
                 val nextColor = when {
-                    state.isOverspeeding -> signalCrimson
-                    inBuffer -> zoneAmber
+                    nextKey.isOverspeeding -> signalCrimson
+                    nextKey.isSchoolZoneAhead -> schoolYellow
+                    nextKey.inBuffer -> zoneAmber
                     else -> silverWhite
                 }
                 if (nextColor != targetRingColor) {
@@ -382,7 +447,6 @@ class OverlayPopupManager(private val context: Context) {
                 colorAnimator?.cancel()
             }
             invalidate()
-            postInvalidate()
         }
 
         override fun onDetachedFromWindow() {
@@ -396,58 +460,70 @@ class OverlayPopupManager(private val context: Context) {
             val w = width.toFloat()
             val h = height.toFloat()
             val cx = w / 2f
-            val cy = h / 2f
-            val outerRadius = (minOf(w, h) / 2f) - 1.0f * density
 
-            canvas.drawCircle(cx, cy, outerRadius, bgPaint)
-            canvas.drawCircle(cx, cy, outerRadius, pillStrokePaint)
+            if (showSpeedInPopup) {
+                val inset = 1.0f * density
+                val corner = 22f * density
+                pillRect.set(inset, inset, w - inset, h - inset)
+                canvas.drawRoundRect(pillRect, corner, corner, bgPaint)
+                canvas.drawRoundRect(pillRect, corner, corner, pillStrokePaint)
+            } else {
+                val outerRadius = (minOf(w, h) / 2f) - 1.0f * density
+                canvas.drawCircle(cx, h / 2f, outerRadius, bgPaint)
+                canvas.drawCircle(cx, h / 2f, outerRadius, pillStrokePaint)
+            }
 
+            val ringCenterY = if (showSpeedInPopup) 34f * density else h / 2f
             val limit = currentState.speedLimitKmh
             if (limit == null) {
-                // International "no posted speed limit" sign (three 45-deg bottom-left to top-right lines)
-                val ringRadius = 21.5f * density
-                canvas.drawCircle(cx, cy, ringRadius, noLimitRingPaint)
+                val noLimitR = if (showSpeedInPopup) 20.5f * density else 21.5f * density
+                canvas.drawCircle(cx, ringCenterY, noLimitR, noLimitRingPaint)
 
-                val innerRadius = (ringRadius - noLimitRingPaint.strokeWidth / 2f - 1.5f * density).coerceAtLeast(4f)
+                val innerRadius = (noLimitR - noLimitRingPaint.strokeWidth / 2f - 1.5f * density).coerceAtLeast(4f)
                 innerClipPath.reset()
-                innerClipPath.addCircle(cx, cy, innerRadius, Path.Direction.CW)
+                innerClipPath.addCircle(cx, ringCenterY, innerRadius, Path.Direction.CW)
 
                 canvas.save()
                 canvas.clipPath(innerClipPath)
                 val span = innerRadius * 1.6f
                 val step = 4.4f * density
                 for (i in -1..1) {
-                    val shift = i * step
-                    // Shift along (+1, +1) perpendicular to the bottom-left -> top-right 45 deg axis
-                    val off = shift * 0.7071f
+                    val off = i * step * 0.7071f
                     canvas.drawLine(
                         cx - span + off,
-                        cy + span + off,
+                        ringCenterY + span + off,
                         cx + span + off,
-                        cy - span + off,
+                        ringCenterY - span + off,
                         noLimitSlashPaint,
                     )
                 }
                 canvas.restore()
-                return
+            } else {
+                val circleRadius = if (showSpeedInPopup) 21.0f * density else 22.5f * density
+                ringPaint.color = displayedRingColor
+                canvas.drawCircle(cx, ringCenterY, circleRadius, ringPaint)
+
+                val inToleranceBuffer = !currentState.isOverspeeding && currentState.currentSpeedKmh > limit
+                limitPaint.color = when {
+                    currentState.isOverspeeding -> signalCrimson
+                    currentState.isSchoolZoneAhead -> schoolYellow
+                    inToleranceBuffer -> zoneAmber
+                    else -> silverWhite
+                }
+                limitPaint.textSize = sp(if (showSpeedInPopup) 18f else 19f)
+                val limitBaseline = ringCenterY - (limitPaint.descent() + limitPaint.ascent()) / 2f
+                canvas.drawText(limit.toString(), cx, limitBaseline, limitPaint)
+
+                if (currentState.isOverspeeding) {
+                    drawWarningBadge(canvas, cx + circleRadius * 0.70f, ringCenterY + circleRadius * 0.70f, signalCrimson)
+                }
             }
 
-            val circleRadius = 22.5f * density
-            ringPaint.shader = null
-            ringPaint.color = displayedRingColor
-            canvas.drawCircle(cx, cy, circleRadius, ringPaint)
-
-            val inToleranceBuffer = !currentState.isOverspeeding && currentState.currentSpeedKmh > limit
-            limitPaint.color = when {
-                currentState.isOverspeeding -> signalCrimson
-                inToleranceBuffer -> zoneAmber
-                else -> silverWhite
-            }
-            val limitBaseline = cy - (limitPaint.descent() + limitPaint.ascent()) / 2f
-            canvas.drawText(limit.toString(), cx, limitBaseline, limitPaint)
-
-            if (currentState.isOverspeeding) {
-                drawWarningBadge(canvas, cx + circleRadius * 0.70f, cy + circleRadius * 0.70f, signalCrimson)
+            if (showSpeedInPopup) {
+                val speedText = "${currentState.currentSpeedKmh} km/h"
+                val speedCenterY = 76f * density
+                val speedBaseline = speedCenterY - (speedPaint.descent() + speedPaint.ascent()) / 2f
+                canvas.drawText(speedText, cx, speedBaseline, speedPaint)
             }
         }
 

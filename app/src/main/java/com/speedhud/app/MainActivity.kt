@@ -32,6 +32,7 @@ import com.speedhud.app.domain.LocationPermissionAction
 import com.speedhud.app.domain.LocationPermissionPolicy
 import com.speedhud.app.domain.SpeedLimitEngine
 import com.speedhud.app.service.DrivingLocationService
+import com.speedhud.app.service.OverlayPopupManager
 import com.speedhud.app.ui.HudScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -175,6 +176,11 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     },
+                    onShowSpeedInPopupChange = { enabled ->
+                        scope.launch {
+                            preferencesRepository.setShowSpeedInPopup(enabled)
+                        }
+                    },
                     onOpenLogs = {
                         scope.launch(Dispatchers.IO) {
                             DrivingLocationService.refreshLogs(applicationContext)
@@ -193,11 +199,14 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         DrivingLocationService.notifyForegroundChanged(applicationContext, true)
+        OverlayPopupManager.hide(applicationContext)
     }
 
     override fun onResume() {
         super.onResume()
         refreshRuntimePermissionsAndGps()
+        DrivingLocationService.notifyForegroundChanged(applicationContext, true)
+        OverlayPopupManager.hide(applicationContext)
     }
 
     override fun onStop() {

@@ -138,6 +138,13 @@ data class SpeedLimitResult(
     val isConfirmedGeometry: Boolean = false,
 )
 
+data class SchoolPoi(
+    val id: Long,
+    val name: String,
+    val lat: Double,
+    val lon: Double,
+)
+
 data class DrivingHudState(
     val isTracking: Boolean = false,
     val isParked: Boolean = false,
@@ -146,6 +153,8 @@ data class DrivingHudState(
     val alertThresholdKmh: Int? = null,
     val isSpecialZone: Boolean = false,
     val activeZoneAlert: String? = null,
+    val isSchoolZoneAhead: Boolean = false,
+    val schoolZoneName: String? = null,
     val isOverspeeding: Boolean = false,
     val roadName: String = "Waiting for GPS...",
     val roadRef: String? = null,
@@ -157,6 +166,7 @@ data class DrivingHudState(
     val hudMirrorMode: Boolean = false,
     val voiceAlerts: Boolean = true,
     val popupEnabled: Boolean = true,
+    val showSpeedInPopup: Boolean = false,
     val isGpsEnabled: Boolean = true,
     val statusMessage: String = "Ready to start HUD",
     val gpsAccuracyMeters: Float? = null,

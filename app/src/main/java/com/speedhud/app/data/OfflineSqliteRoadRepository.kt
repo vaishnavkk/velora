@@ -4,7 +4,9 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import com.speedhud.app.data.model.OsmRoadContext
 import com.speedhud.app.data.model.RoadType
+import com.speedhud.app.data.model.SchoolPoi
 import com.speedhud.app.data.model.StateCode
+import com.speedhud.app.domain.SchoolZonePredictor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -120,6 +122,87 @@ class OfflineSqliteRoadRepository(
         }
     }
 
+    fun findNearbySchools(
+        lat: Double,
+        lon: Double,
+        radiusMeters: Double,
+    ): List<SchoolPoi> {
+        if (!isInsideKeralaBounds(lat, lon) || radiusMeters <= 0.0) return emptyList()
+        val db = getOpenedDatabaseSync() ?: return emptyList()
+        val dLat = radiusMeters / 111_320.0
+        val cosLat = cos(Math.toRadians(lat)).coerceAtLeast(0.1)
+        val dLon = radiusMeters / (111_320.0 * cosLat)
+        val minLat = (lat - dLat).toString()
+        val maxLat = (lat + dLat).toString()
+        val minLon = (lon - dLon).toString()
+        val maxLon = (lon + dLon).toString()
+
+        return runCatching {
+            synchronized(dbStateLock) {
+                if (isClosed || !db.isOpen) return emptyList()
+                val results = mutableListOf<SchoolPoi>()
+                db.rawQuery(
+                    """
+                    SELECT id, name, lat, lon
+                    FROM schools
+                    WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?
+                    """.trimIndent(),
+                    arrayOf(minLat, maxLat, minLon, maxLon),
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(0)
+                        val name = cursor.getString(1).orEmpty().ifBlank { "School Zone" }
+                        val sLat = cursor.getDouble(2)
+                        val sLon = cursor.getDouble(3)
+                        if (SchoolZonePredictor.distanceMeters(lat, lon, sLat, sLon) <= radiusMeters) {
+                            results += SchoolPoi(id = id, name = name, lat = sLat, lon = sLon)
+                        }
+                    }
+                }
+                results
+            }
+        }.getOrElse { emptyList() }
+    }
+
+    private fun getOpenedDatabaseSync(): SQLiteDatabase? {
+        if (isClosed) return null
+        database?.takeIf { it.isOpen }?.let { return it }
+        return synchronized(dbStateLock) {
+            if (isClosed) return@synchronized null
+            database?.takeIf { it.isOpen }?.let { return@synchronized it }
+            ensureAndOpenDatabaseSync()
+        }
+    }
+
+    private fun ensureAndOpenDatabaseSync(): SQLiteDatabase? {
+        var opened: SQLiteDatabase? = null
+        runCatching {
+            val dbFile = File(context.filesDir, DB_FILE_NAME)
+            val versionFile = File(context.filesDir, DB_VERSION_FILE_NAME)
+            val installedVersion = if (versionFile.exists()) versionFile.readText().trim() else ""
+
+            if (!dbFile.exists() || dbFile.length() == 0L || installedVersion != DB_ASSET_VERSION) {
+                val tmpFile = File(context.filesDir, "$DB_FILE_NAME.tmp")
+                context.assets.open(DB_FILE_NAME).use { input ->
+                    tmpFile.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                if (dbFile.exists()) dbFile.delete()
+                tmpFile.renameTo(dbFile)
+                versionFile.writeText(DB_ASSET_VERSION)
+            }
+
+            opened = SQLiteDatabase.openDatabase(
+                dbFile.path,
+                null,
+                SQLiteDatabase.OPEN_READONLY,
+            )
+        }
+        database = opened
+        return opened
+    }
+
     private fun resetCorruptedDatabaseCopy() {
         synchronized(dbStateLock) {
             runCatching { database?.close() }
@@ -144,39 +227,8 @@ class OfflineSqliteRoadRepository(
         return dbMutex.withLock {
             if (isClosed) return@withLock null
             database?.takeIf { it.isOpen }?.let { return@withLock it }
-
-            var opened: SQLiteDatabase? = null
-            runCatching {
-                val dbFile = File(context.filesDir, DB_FILE_NAME)
-                val versionFile = File(context.filesDir, DB_VERSION_FILE_NAME)
-                val installedVersion = if (versionFile.exists()) versionFile.readText().trim() else ""
-
-                if (!dbFile.exists() || dbFile.length() == 0L || installedVersion != DB_ASSET_VERSION) {
-                    val tmpFile = File(context.filesDir, "$DB_FILE_NAME.tmp")
-                    context.assets.open(DB_FILE_NAME).use { input ->
-                        tmpFile.outputStream().use { output ->
-                            input.copyTo(output)
-                        }
-                    }
-                    if (dbFile.exists()) dbFile.delete()
-                    tmpFile.renameTo(dbFile)
-                    versionFile.writeText(DB_ASSET_VERSION)
-                }
-
-                opened = SQLiteDatabase.openDatabase(
-                    dbFile.path,
-                    null,
-                    SQLiteDatabase.OPEN_READONLY,
-                )
-            }
-
             synchronized(dbStateLock) {
-                if (isClosed) {
-                    runCatching { opened?.close() }
-                    return@withLock null
-                }
-                database = opened
-                database
+                if (isClosed) null else ensureAndOpenDatabaseSync()
             }
         }
     }
@@ -268,7 +320,7 @@ class OfflineSqliteRoadRepository(
     companion object {
         const val DB_FILE_NAME = "kerala_roads.db"
         private const val DB_VERSION_FILE_NAME = "kerala_roads.db.version"
-        private const val DB_ASSET_VERSION = "v2_kl_classified_1"
+        private const val DB_ASSET_VERSION = "v3_kl_classified_schools_1"
 
         private const val KL_MIN_LAT = 8.17
         private const val KL_MAX_LAT = 12.82

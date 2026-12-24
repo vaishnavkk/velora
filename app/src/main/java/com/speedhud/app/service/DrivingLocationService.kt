@@ -53,7 +53,10 @@ import com.speedhud.app.data.model.RoadCategory
 import com.speedhud.app.data.model.StateCode
 import com.speedhud.app.domain.LiveSpeedProcessor
 import com.speedhud.app.domain.ParkedStateTracker
+import com.speedhud.app.domain.PredictorFix
 import com.speedhud.app.domain.RoadChangeDebouncer
+import com.speedhud.app.domain.SchoolPrediction
+import com.speedhud.app.domain.SchoolZonePredictor
 import com.speedhud.app.domain.SpeedFixSample
 import com.speedhud.app.domain.SpeedLimitEngine
 import kotlinx.coroutines.CancellationException
@@ -70,6 +73,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.lang.ref.WeakReference
 import java.util.Locale
 
@@ -81,12 +85,15 @@ class DrivingLocationService : Service() {
     private lateinit var preferencesRepository: PreferencesRepository
     private lateinit var roadRepo: RoadLookupRepository
     private lateinit var engine: SpeedLimitEngine
-    private lateinit var overlayPopupManager: OverlayPopupManager
     private lateinit var overspeedLogRepository: OverspeedLogRepository
+    private val isDebug: Boolean by lazy {
+        (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+    }
     private val parkedTracker = ParkedStateTracker()
     private val overspeedTracker = OverspeedEpisodeTracker()
     private val speedProcessor = LiveSpeedProcessor()
     private val roadDebouncer = RoadChangeDebouncer()
+    private val schoolPredictor = SchoolZonePredictor()
 
     private var currentPrefs = UserHudPreferences()
     private var lastLocation: Location? = null
@@ -108,6 +115,9 @@ class DrivingLocationService : Service() {
     private var lastAlertBeepMs: Long = 0L
     private var lastSpokenLimitKmh: Int? = null
     private var lastSpokenSpecialZone: Boolean = false
+    private var wasSchoolZoneAhead: Boolean = false
+    private var currentSchoolPrediction: SchoolPrediction = SchoolPrediction(isSchoolZoneAhead = false)
+    private val spokenSchoolCooldowns = HashMap<Long, Long>()
     private var tts: TextToSpeech? = null
     private var ttsReady: Boolean = false
     private var toneGenerator: ToneGenerator? = null
@@ -147,7 +157,6 @@ class DrivingLocationService : Service() {
         }
         val rules = RulesRepository(applicationContext).loadRules()
         engine = SpeedLimitEngine(rules)
-        overlayPopupManager = OverlayPopupManager(applicationContext)
         overspeedLogRepository = OverspeedLogRepository(applicationContext)
         serviceScope.launch(Dispatchers.IO) {
             _overspeedEvents.value = overspeedLogRepository.loadEvents()
@@ -189,17 +198,26 @@ class DrivingLocationService : Service() {
                 if (!isAppInForeground && state.isTracking && !state.isParked &&
                     currentPrefs.popupEnabled && Settings.canDrawOverlays(this@DrivingLocationService)
                 ) {
-                    Log.d("VeloraPopup", "bg update: speed=${state.currentSpeedKmh}, limit=${state.speedLimitKmh}")
-                    overlayPopupManager.showOrUpdate(state)
+                    if (isDebug) {
+                        Log.d(
+                            "VeloraPopup",
+                            "bg update: speed=${state.currentSpeedKmh}, limit=${state.speedLimitKmh}, showSpeed=${currentPrefs.showSpeedInPopup}",
+                        )
+                    }
+                    OverlayPopupManager.showOrUpdate(
+                        context = this@DrivingLocationService,
+                        state = state,
+                        showSpeedInPopup = currentPrefs.showSpeedInPopup,
+                    )
                 } else {
-                    overlayPopupManager.hide()
+                    OverlayPopupManager.hide(this@DrivingLocationService)
                 }
             }
         }
     }
 
     private fun registerDebugSimReceiverIfDebug() {
-        if (!isDebugBuild() || debugSimReceiver != null) return
+        if (!isDebug || debugSimReceiver != null) return
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 if (intent?.action == ACTION_SIMULATE_FIX) {
@@ -227,7 +245,7 @@ class DrivingLocationService : Service() {
                 syncOverlayPopup()
                 return START_STICKY
             }
-            ACTION_SIMULATE_FIX -> if (isDebugBuild()) {
+            ACTION_SIMULATE_FIX -> if (isDebug) {
                 handleSimulatedFixIntent(intent)
                 return START_NOT_STICKY
             }
@@ -254,8 +272,12 @@ class DrivingLocationService : Service() {
             currentLiveSpeedKmh = 0
             lastSpokenLimitKmh = null
             lastSpokenSpecialZone = false
+            wasSchoolZoneAhead = false
+            currentSchoolPrediction = SchoolPrediction(isSchoolZoneAhead = false)
+            spokenSchoolCooldowns.clear()
             speedProcessor.reset()
             roadDebouncer.reset()
+            schoolPredictor.reset()
         }
         try {
             startInForeground(buildNotification("Monitoring road speed limit"))
@@ -311,7 +333,7 @@ class DrivingLocationService : Service() {
         stopSilenceWatchdog()
         stopFallbackLocationUpdates()
         flushActiveOverspeedEpisodeAsync()
-        runCatching { overlayPopupManager.destroy() }
+        runCatching { OverlayPopupManager.destroy(this) }
         runCatching { fusedLocationClient.removeLocationUpdates(locationCallback) }
         debugSimReceiver?.let { receiver ->
             runCatching { unregisterReceiver(receiver) }
@@ -394,7 +416,7 @@ class DrivingLocationService : Service() {
                     lookupError = null,
                     retainPreviousLimitOnError = lastLookupFailed && lastOsmRoadContext == null,
                 )
-                if (vehicleChanged) {
+                if (vehicleChanged && isDebug) {
                     Log.d(
                         "VeloraMode",
                         "Vehicle mode switched to ${prefs.vehicleClass}, limit=${_hudState.value.speedLimitKmh}",
@@ -528,14 +550,16 @@ class DrivingLocationService : Service() {
         val prevDistanceMeters = lastLiveSpeedLocation?.distanceTo(location)?.toDouble()
         val speedEval = speedProcessor.process(sample, prevDistanceMeters)
 
-        Log.d(
-            "VeloraSpeed",
-            "provider=${location.provider} lat=${location.latitude} lon=${location.longitude} " +
-                "acc=${if (location.hasAccuracy()) location.accuracy else -1f} " +
-                "hasSpeed=${location.hasSpeed()} speed=${location.speed} " +
-                "elapsedMs=${fixElapsedNanos / 1_000_000L} computedKmh=${speedEval.speedKmh} " +
-                "rejected=${speedEval.rejectedReason ?: "none"}",
-        )
+        if (isDebug) {
+            Log.d(
+                "VeloraSpeed",
+                "provider=${location.provider} lat=${location.latitude} lon=${location.longitude} " +
+                    "acc=${if (location.hasAccuracy()) location.accuracy else -1f} " +
+                    "hasSpeed=${location.hasSpeed()} speed=${location.speed} " +
+                    "elapsedMs=${fixElapsedNanos / 1_000_000L} computedKmh=${speedEval.speedKmh} " +
+                    "rejected=${speedEval.rejectedReason ?: "none"}",
+            )
+        }
 
         if (!speedEval.acceptedForSpeed) {
             return
@@ -553,6 +577,10 @@ class DrivingLocationService : Service() {
             longitude = location.longitude,
             nowMs = nowMs,
         )
+
+        if (parkedTracker.isParked || speedKmh < BEARING_MIN_SPEED_KMH) {
+            currentSchoolPrediction = SchoolPrediction(isSchoolZoneAhead = false)
+        }
 
         recomputeHudState(
             location = location,
@@ -580,7 +608,7 @@ class DrivingLocationService : Service() {
                     null
                 }
                 val roadResult: Result<OsmRoadContext?> = try {
-                    var roadContext = if (fastSim && isDebugBuild()) {
+                    var roadContext = if (fastSim && isDebug) {
                         virtualRouteFallback(location.latitude, location.longitude, bearing)
                     } else {
                         roadRepo.lookupRoad(
@@ -589,7 +617,7 @@ class DrivingLocationService : Service() {
                             bearingDegrees = bearing,
                         )
                     }
-                    if (roadContext == null && isDebugBuild() && location.provider == VIRTUAL_PROVIDER) {
+                    if (roadContext == null && isDebug && location.provider == VIRTUAL_PROVIDER) {
                         roadContext = virtualRouteFallback(location.latitude, location.longitude, bearing)
                     }
                     Result.success(roadContext)
@@ -597,6 +625,32 @@ class DrivingLocationService : Service() {
                     throw ce
                 } catch (err: Throwable) {
                     Result.failure(err)
+                }
+
+                val offlineRepo = roadRepo as? OfflineSqliteRoadRepository
+                val lookaheadRadius = schoolPredictor.currentLookaheadMeters(speedKmh / 3.6) + 15.0
+                val nearbySchools = if (offlineRepo != null && !parkedTracker.isParked && speedKmh >= BEARING_MIN_SPEED_KMH) {
+                    withContext(Dispatchers.IO) {
+                        offlineRepo.findNearbySchools(
+                            lat = location.latitude,
+                            lon = location.longitude,
+                            radiusMeters = lookaheadRadius,
+                        )
+                    }
+                } else {
+                    emptyList()
+                }
+                val fixSample = PredictorFix(
+                    lat = location.latitude,
+                    lon = location.longitude,
+                    speedMps = speedKmh / 3.6,
+                    bearingDeg = if (location.hasBearing()) location.bearing.toDouble() else null,
+                    elapsedMs = fixElapsedNanos / 1_000_000L,
+                )
+                currentSchoolPrediction = if (parkedTracker.isParked) {
+                    SchoolPrediction(isSchoolZoneAhead = false)
+                } else {
+                    schoolPredictor.evaluate(fixSample, nearbySchools)
                 }
 
                 if (!_hudState.value.isTracking) return@launch
@@ -704,22 +758,41 @@ class DrivingLocationService : Service() {
             alertThresholdKmh = effectiveThreshold,
         )
 
+        val schoolAheadNow = !isParked && currentSchoolPrediction.isSchoolZoneAhead
+        val schoolZoneNameNow = if (schoolAheadNow) currentSchoolPrediction.matchedSchool?.name else null
+
         if (!isParked) {
             val zoneAlertNow = effectiveZoneAlert
+            var spokeLimitThisTick = false
             if (resolution.limitKmh != null && resolution.limitKmh != lastSpokenLimitKmh) {
                 lastSpokenLimitKmh = resolution.limitKmh
                 if (currentPrefs.voiceAlerts) {
                     speakLimitChange(resolution.limitKmh, zoneAlertNow)
+                    spokeLimitThisTick = true
                 }
             } else if (zoneAlertNow != null && !lastSpokenSpecialZone) {
                 if (currentPrefs.voiceAlerts) {
                     speakZoneAlert(zoneAlertNow)
+                    spokeLimitThisTick = true
                 }
             }
             lastSpokenSpecialZone = zoneAlertNow != null
             if (resolution.limitKmh == null && !retainPreviousLimitOnError) {
                 lastSpokenLimitKmh = null
             }
+
+            val matchedSchoolId = currentSchoolPrediction.matchedSchool?.id
+            if (schoolAheadNow && !wasSchoolZoneAhead && currentPrefs.voiceAlerts && matchedSchoolId != null) {
+                val now = System.currentTimeMillis()
+                val lastSpokenAt = spokenSchoolCooldowns[matchedSchoolId] ?: 0L
+                if (now - lastSpokenAt >= SCHOOL_ALERT_COOLDOWN_MS) {
+                    spokenSchoolCooldowns[matchedSchoolId] = now
+                    speakSchoolZoneAhead(queueAdd = spokeLimitThisTick)
+                }
+            }
+            wasSchoolZoneAhead = schoolAheadNow
+        } else {
+            wasSchoolZoneAhead = false
         }
 
         if (overspeeding && currentPrefs.voiceAlerts) {
@@ -785,6 +858,8 @@ class DrivingLocationService : Service() {
                 alertThresholdKmh = effectiveThreshold,
                 isSpecialZone = effectiveSpecialZone,
                 activeZoneAlert = effectiveZoneAlert,
+                isSchoolZoneAhead = schoolAheadNow,
+                schoolZoneName = schoolZoneNameNow,
                 isOverspeeding = overspeeding,
                 roadName = keptRoadName,
                 roadRef = keptRoadRef,
@@ -796,6 +871,7 @@ class DrivingLocationService : Service() {
                 hudMirrorMode = currentPrefs.hudMirrorMode,
                 voiceAlerts = currentPrefs.voiceAlerts,
                 popupEnabled = currentPrefs.popupEnabled,
+                showSpeedInPopup = currentPrefs.showSpeedInPopup,
                 isGpsEnabled = isLocationServicesEnabled(this@DrivingLocationService),
                 statusMessage = status,
                 gpsAccuracyMeters = if (location?.hasAccuracy() == true) location.accuracy else prev.gpsAccuracyMeters,
@@ -818,10 +894,19 @@ class DrivingLocationService : Service() {
 
             runCatching {
                 if (shouldShowPopup) {
-                    Log.d("VeloraPopup", "bg update: speed=${state.currentSpeedKmh}, limit=${state.speedLimitKmh}")
-                    overlayPopupManager.showOrUpdate(state)
+                    if (isDebug) {
+                        Log.d(
+                            "VeloraPopup",
+                            "bg update: speed=${state.currentSpeedKmh}, limit=${state.speedLimitKmh}, showSpeed=${currentPrefs.showSpeedInPopup}",
+                        )
+                    }
+                    OverlayPopupManager.showOrUpdate(
+                        context = this@DrivingLocationService,
+                        state = state,
+                        showSpeedInPopup = currentPrefs.showSpeedInPopup,
+                    )
                 } else {
-                    overlayPopupManager.hide()
+                    OverlayPopupManager.hide(this@DrivingLocationService)
                 }
             }
         }
@@ -850,6 +935,14 @@ class DrivingLocationService : Service() {
         }
     }
 
+    private fun speakSchoolZoneAhead(queueAdd: Boolean) {
+        if (!ttsReady) return
+        val mode = if (queueAdd) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
+        runCatching {
+            tts?.speak("School zone ahead", mode, null, "school_zone_ahead")
+        }
+    }
+
     private fun maybePlayOverspeedBeep() {
         val now = System.currentTimeMillis()
         if (now - lastAlertBeepMs < ALERT_BEEP_COOLDOWN_MS) return
@@ -857,10 +950,6 @@ class DrivingLocationService : Service() {
         runCatching {
             toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP2, 200)
         }
-    }
-
-    private fun isDebugBuild(): Boolean {
-        return (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
     }
 
     private fun readDoubleExtra(intent: Intent, key: String): Double {
@@ -1050,7 +1139,7 @@ class DrivingLocationService : Service() {
         flushActiveOverspeedEpisodeAsync()
         stopSilenceWatchdog()
         stopFallbackLocationUpdates()
-        runCatching { overlayPopupManager.hide() }
+        runCatching { OverlayPopupManager.hide(this) }
         runCatching { fusedLocationClient.removeLocationUpdates(locationCallback) }
         isLocationUpdatesActive = false
         lookupJob?.cancel()
@@ -1062,8 +1151,12 @@ class DrivingLocationService : Service() {
         currentLiveSpeedKmh = 0
         lastSpokenLimitKmh = null
         lastSpokenSpecialZone = false
+        wasSchoolZoneAhead = false
+        currentSchoolPrediction = SchoolPrediction(isSchoolZoneAhead = false)
+        spokenSchoolCooldowns.clear()
         speedProcessor.reset()
         roadDebouncer.reset()
+        schoolPredictor.reset()
         _hudState.update {
             it.copy(
                 isTracking = false,
@@ -1073,6 +1166,8 @@ class DrivingLocationService : Service() {
                 alertThresholdKmh = null,
                 isSpecialZone = false,
                 activeZoneAlert = null,
+                isSchoolZoneAhead = false,
+                schoolZoneName = null,
                 isOverspeeding = false,
                 bearingDegrees = null,
                 roadCategory = RoadCategory.UNKNOWN,
@@ -1159,6 +1254,7 @@ class DrivingLocationService : Service() {
         private const val WATCHDOG_CHECK_INTERVAL_MS = 2_000L
         private const val FUSED_SILENCE_TIMEOUT_MS = 4_000L
         private const val ALERT_BEEP_COOLDOWN_MS = 10_000L
+        private const val SCHOOL_ALERT_COOLDOWN_MS = 60_000L
         private const val BEARING_MIN_SPEED_KMH = 8
         private const val VIRTUAL_PROVIDER = "virtual_route"
 
@@ -1254,6 +1350,7 @@ class DrivingLocationService : Service() {
                     hudMirrorMode = prefs.hudMirrorMode,
                     voiceAlerts = prefs.voiceAlerts,
                     popupEnabled = prefs.popupEnabled,
+                    showSpeedInPopup = prefs.showSpeedInPopup,
                     isOverspeeding = overspeeding,
                 )
             }

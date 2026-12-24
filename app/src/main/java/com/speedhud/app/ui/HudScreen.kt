@@ -29,8 +29,10 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -67,18 +69,23 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.TwoWheeler
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -89,6 +96,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -111,6 +119,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -139,6 +148,8 @@ private val AlertRed = Color(0xFFFF3B30)
 private val StopCrimson = Color(0xFFE11D2E)
 private val StartEmerald = Color(0xFF22C55E)
 private val AmberAlert = Color(0xFFFF9F0A)
+private val SchoolZoneYellow = Color(0xFFFFD60A)
+private val SchoolZoneYellowBg = Color(0xFF282104)
 private val ZoneBannerBg = Color(0xFF2A1F0A)
 private val ZoneBannerAmber = Color(0xFFFFB800)
 private val NeutralDotGray = Color(0xFF6B7280)
@@ -161,12 +172,14 @@ fun HudScreen(
     onMirrorToggle: (Boolean) -> Unit,
     onVoiceToggle: (Boolean) -> Unit,
     onPopupClick: () -> Unit,
+    onShowSpeedInPopupChange: (Boolean) -> Unit,
     onOpenLogs: () -> Unit,
     onClearLogs: () -> Unit,
 ) {
     var controlsVisible by remember { mutableStateOf(true) }
     var interactionTick by remember { mutableIntStateOf(0) }
     var showLogSheet by remember { mutableStateOf(false) }
+    var showPopupMenu by remember { mutableStateOf(false) }
 
     // Smooth mirror mode horizontal flip animation
     val mirrorScaleX by animateFloatAsState(
@@ -195,9 +208,9 @@ fun HudScreen(
         label = "burnInOffset",
     )
 
-    // Auto-hide bottom control dock after 6 s while tracking (paused while log sheet is open)
-    LaunchedEffect(controlsVisible, state.isTracking, interactionTick, showLogSheet) {
-        if (controlsVisible && state.isTracking && !showLogSheet) {
+    // Auto-hide bottom control dock after 6 s while tracking (paused while log sheet or popup menu is open)
+    LaunchedEffect(controlsVisible, state.isTracking, interactionTick, showLogSheet, showPopupMenu) {
+        if (controlsVisible && state.isTracking && !showLogSheet && !showPopupMenu) {
             delay(6_000L)
             controlsVisible = false
         }
@@ -247,7 +260,7 @@ fun HudScreen(
                     )
                 } else {
                     val hasLimit = state.isTracking && state.speedLimitKmh != null
-                    val progress by animateFloatAsState(
+                    val progressState = animateFloatAsState(
                         targetValue = if (hasLimit) 1f else 0f,
                         animationSpec = spring(dampingRatio = 0.88f, stiffness = 320f),
                         label = "hudModeTransition",
@@ -268,6 +281,28 @@ fun HudScreen(
                         (availableWidth - 36.dp).coerceAtLeast(220.dp)
                     }
                     val displayedSpeed = if (state.isTracking) state.currentSpeedKmh else 0
+                    val inBuffer = isInToleranceBuffer(state)
+                    val gpsOff = !state.isGpsEnabled
+                    val roadTone = when {
+                        gpsOff -> RoadStatusTone.BUFFER_OR_ZONE
+                        !state.isTracking -> RoadStatusTone.IDLE
+                        state.speedLimitKmh == null -> RoadStatusTone.UNKNOWN_LIMIT
+                        state.isOverspeeding -> RoadStatusTone.OVERSPEED
+                        state.isSchoolZoneAhead -> RoadStatusTone.SCHOOL_AHEAD
+                        inBuffer -> RoadStatusTone.BUFFER_OR_ZONE
+                        else -> RoadStatusTone.NORMAL
+                    }
+                    val roadHeadline = when {
+                        gpsOff -> "GPS is Off · Enable Location"
+                        !state.isTracking -> "Ready · ${overspeedEvents.size} alerts (3d)"
+                        state.speedLimitKmh == null -> "${resolveUnknownStreetName(state)} · Limit Unknown"
+                        else -> resolveRoadHeadline(state)
+                    }
+                    val zoneBannerText = when {
+                        !state.isTracking -> null
+                        state.isSchoolZoneAhead -> "School Zone Ahead"
+                        else -> state.activeZoneAlert
+                    }
 
                     Box(
                         modifier = Modifier
@@ -275,112 +310,46 @@ fun HudScreen(
                             .offset { burnInOffset },
                         contentAlignment = Alignment.Center,
                     ) {
-                        // Speed-Limit Ring (fixed 244.dp in portrait at -58.dp vertical offset)
-                        Box(
-                            modifier = Modifier.graphicsLayer {
-                                val p = progress
-                                alpha = p
-                                val s = 0.78f + 0.22f * p
-                                scaleX = s
-                                scaleY = s
-                                with(density) {
-                                    if (isLandscape) {
-                                        translationX = lerpFloat(landscapeGaugeX - 24f, landscapeGaugeX, p).dp.toPx()
-                                        translationY = (-10f).dp.toPx()
-                                    } else {
-                                        translationX = 0f
-                                        translationY = (-58f).dp.toPx()
-                                    }
-                                }
-                            },
-                        ) {
-                            VeloraSpeedGauge(
-                                state = state,
-                                gaugeSize = ringSize,
-                                limitFontSize = gaugeLimitFontSize,
-                            )
-                        }
+                        CenterGaugeLayer(
+                            speedLimitKmh = state.speedLimitKmh,
+                            isOverspeeding = state.isOverspeeding,
+                            isSchoolZoneAhead = state.isSchoolZoneAhead,
+                            inBuffer = inBuffer,
+                            gaugeSize = ringSize,
+                            limitFontSize = gaugeLimitFontSize,
+                            isLandscape = isLandscape,
+                            landscapeGaugeX = landscapeGaugeX,
+                            progressState = progressState,
+                        )
 
-                        // White Live Speedometer (NumberFlowText + km/h, fixed 48.sp bold white, tnum)
-                        Row(
-                            verticalAlignment = Alignment.Bottom,
-                            horizontalArrangement = Arrangement.Center,
-                            modifier = Modifier.graphicsLayer {
-                                val p = progress
-                                val s = lerpFloat(1.65f, 1.0f, p)
-                                scaleX = s
-                                scaleY = s
-                                with(density) {
-                                    if (isLandscape) {
-                                        translationX = lerpFloat(0f, landscapeRightX, p).dp.toPx()
-                                        translationY = lerpFloat(-18f, -34f, p).dp.toPx()
-                                    } else {
-                                        translationX = 0f
-                                        translationY = lerpFloat(0f, 126f.dp.toPx(), p)
-                                    }
-                                }
-                            },
-                        ) {
-                            NumberFlowText(
-                                value = displayedSpeed,
-                                fontSize = 48.sp,
-                                color = Color.White,
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "km/h",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = MutedSlate,
-                                modifier = Modifier.padding(bottom = 8.dp),
-                            )
-                        }
+                        CenterSpeedometerDisplay(
+                            displayedSpeed = displayedSpeed,
+                            isLandscape = isLandscape,
+                            landscapeRightX = landscapeRightX,
+                            progressState = progressState,
+                        )
 
-                        // Temporary school/hospital alert pill directly above Road Context Pill
-                        Box(
-                            modifier = Modifier
-                                .widthIn(max = maxTileWidth)
-                                .graphicsLayer {
-                                    val p = progress
-                                    with(density) {
-                                        if (isLandscape) {
-                                            translationX = lerpFloat(0f, landscapeRightX, p).dp.toPx()
-                                            translationY = lerpFloat(52f, 20f, p).dp.toPx()
-                                        } else {
-                                            translationX = 0f
-                                            translationY = lerpFloat(70f.dp.toPx(), 162f.dp.toPx(), p)
-                                        }
-                                    }
-                                },
-                        ) {
-                            ActiveZoneAlertBanner(
-                                alertText = if (state.isTracking) state.activeZoneAlert else null,
-                            )
-                        }
+                        CenterZoneBannerLayer(
+                            alertText = zoneBannerText,
+                            isSchoolZoneAhead = state.isSchoolZoneAhead,
+                            maxTileWidth = maxTileWidth,
+                            isLandscape = isLandscape,
+                            landscapeRightX = landscapeRightX,
+                            progressState = progressState,
+                        )
 
-                        // Road Context Pill (aligned center)
-                        Box(
-                            modifier = Modifier
-                                .widthIn(max = maxTileWidth)
-                                .graphicsLayer {
-                                    val p = progress
-                                    with(density) {
-                                        if (isLandscape) {
-                                            translationX = lerpFloat(0f, landscapeRightX, p).dp.toPx()
-                                            translationY = lerpFloat(92f, 62f, p).dp.toPx()
-                                        } else {
-                                            translationX = 0f
-                                            translationY = lerpFloat(108f.dp.toPx(), 196f.dp.toPx(), p)
-                                        }
-                                    }
-                                },
-                        ) {
-                            FlowingRoadContextTile(
-                                state = state,
-                                logCount = overspeedEvents.size,
-                                onOpenLocationSettingsClick = onOpenLocationSettingsClick,
-                            )
-                        }
+                        CenterRoadPillLayer(
+                            activeState = state.activeState,
+                            vehicleClass = state.vehicleClass,
+                            headline = roadHeadline,
+                            tone = roadTone,
+                            gpsOff = gpsOff,
+                            maxTileWidth = maxTileWidth,
+                            isLandscape = isLandscape,
+                            landscapeRightX = landscapeRightX,
+                            progressState = progressState,
+                            onOpenLocationSettingsClick = onOpenLocationSettingsClick,
+                        )
                     }
                 }
             }
@@ -414,7 +383,13 @@ fun HudScreen(
 
                 AnimatedVisibility(visible = controlsVisible) {
                     VeloraControlDock(
-                        state = state,
+                        isTracking = state.isTracking,
+                        vehicleClass = state.vehicleClass,
+                        hudMirrorMode = state.hudMirrorMode,
+                        voiceAlerts = state.voiceAlerts,
+                        popupEnabled = state.popupEnabled,
+                        showSpeedInPopup = state.showSpeedInPopup,
+                        showPopupMenu = showPopupMenu,
                         isLandscape = isLandscape,
                         permissionMode = permissionMode,
                         hasOverlayPermission = hasOverlayPermission,
@@ -425,6 +400,18 @@ fun HudScreen(
                         onMirrorToggle = onMirrorToggle,
                         onVoiceToggle = onVoiceToggle,
                         onPopupClick = onPopupClick,
+                        onPopupMenuOpen = {
+                            interactionTick++
+                            showPopupMenu = true
+                        },
+                        onPopupMenuDismiss = {
+                            interactionTick++
+                            showPopupMenu = false
+                        },
+                        onShowSpeedInPopupChange = { enabled ->
+                            interactionTick++
+                            onShowSpeedInPopupChange(enabled)
+                        },
                         onLogClick = {
                             interactionTick++
                             onOpenLogs()
@@ -453,6 +440,165 @@ fun HudScreen(
 }
 
 @Composable
+private fun CenterGaugeLayer(
+    speedLimitKmh: Int?,
+    isOverspeeding: Boolean,
+    isSchoolZoneAhead: Boolean,
+    inBuffer: Boolean,
+    gaugeSize: Dp,
+    limitFontSize: TextUnit,
+    isLandscape: Boolean,
+    landscapeGaugeX: Float,
+    progressState: State<Float>,
+) {
+    val density = LocalDensity.current
+    Box(
+        modifier = Modifier.graphicsLayer {
+            val p = progressState.value
+            alpha = p
+            val s = 0.78f + 0.22f * p
+            scaleX = s
+            scaleY = s
+            with(density) {
+                if (isLandscape) {
+                    translationX = lerpFloat(landscapeGaugeX - 24f, landscapeGaugeX, p).dp.toPx()
+                    translationY = (-10f).dp.toPx()
+                } else {
+                    translationX = 0f
+                    translationY = (-58f).dp.toPx()
+                }
+            }
+        },
+    ) {
+        VeloraSpeedGauge(
+            speedLimitKmh = speedLimitKmh,
+            isOverspeeding = isOverspeeding,
+            isSchoolZoneAhead = isSchoolZoneAhead,
+            inBuffer = inBuffer,
+            gaugeSize = gaugeSize,
+            limitFontSize = limitFontSize,
+        )
+    }
+}
+
+@Composable
+private fun CenterSpeedometerDisplay(
+    displayedSpeed: Int,
+    isLandscape: Boolean,
+    landscapeRightX: Float,
+    progressState: State<Float>,
+) {
+    val density = LocalDensity.current
+    Row(
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.Center,
+        modifier = Modifier.graphicsLayer {
+            val p = progressState.value
+            val s = lerpFloat(1.65f, 1.0f, p)
+            scaleX = s
+            scaleY = s
+            with(density) {
+                if (isLandscape) {
+                    translationX = lerpFloat(0f, landscapeRightX, p).dp.toPx()
+                    translationY = lerpFloat(-18f, -34f, p).dp.toPx()
+                } else {
+                    translationX = 0f
+                    translationY = lerpFloat(0f, 126f.dp.toPx(), p)
+                }
+            }
+        },
+    ) {
+        NumberFlowText(
+            value = displayedSpeed,
+            fontSize = 48.sp,
+            color = Color.White,
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = "km/h",
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+            color = MutedSlate,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+    }
+}
+
+@Composable
+private fun CenterZoneBannerLayer(
+    alertText: String?,
+    isSchoolZoneAhead: Boolean,
+    maxTileWidth: Dp,
+    isLandscape: Boolean,
+    landscapeRightX: Float,
+    progressState: State<Float>,
+) {
+    val density = LocalDensity.current
+    Box(
+        modifier = Modifier
+            .widthIn(max = maxTileWidth)
+            .graphicsLayer {
+                val p = progressState.value
+                with(density) {
+                    if (isLandscape) {
+                        translationX = lerpFloat(0f, landscapeRightX, p).dp.toPx()
+                        translationY = lerpFloat(52f, 20f, p).dp.toPx()
+                    } else {
+                        translationX = 0f
+                        translationY = lerpFloat(70f.dp.toPx(), 162f.dp.toPx(), p)
+                    }
+                }
+            },
+    ) {
+        ActiveZoneAlertBanner(
+            alertText = alertText,
+            isSchoolZoneAhead = isSchoolZoneAhead,
+        )
+    }
+}
+
+@Composable
+private fun CenterRoadPillLayer(
+    activeState: StateCode,
+    vehicleClass: VehicleClass,
+    headline: String,
+    tone: RoadStatusTone,
+    gpsOff: Boolean,
+    maxTileWidth: Dp,
+    isLandscape: Boolean,
+    landscapeRightX: Float,
+    progressState: State<Float>,
+    onOpenLocationSettingsClick: () -> Unit,
+) {
+    val density = LocalDensity.current
+    Box(
+        modifier = Modifier
+            .widthIn(max = maxTileWidth)
+            .graphicsLayer {
+                val p = progressState.value
+                with(density) {
+                    if (isLandscape) {
+                        translationX = lerpFloat(0f, landscapeRightX, p).dp.toPx()
+                        translationY = lerpFloat(92f, 62f, p).dp.toPx()
+                    } else {
+                        translationX = 0f
+                        translationY = lerpFloat(108f.dp.toPx(), 196f.dp.toPx(), p)
+                    }
+                }
+            },
+    ) {
+        FlowingRoadContextTile(
+            activeState = activeState,
+            vehicleClass = vehicleClass,
+            headline = headline,
+            tone = tone,
+            gpsOff = gpsOff,
+            onOpenLocationSettingsClick = onOpenLocationSettingsClick,
+        )
+    }
+}
+
+@Composable
 private fun OverspeedLogSheetContent(
     events: List<OverspeedEvent>,
     onClear: () -> Unit,
@@ -465,6 +611,7 @@ private fun OverspeedLogSheetContent(
             .padding(horizontal = 20.dp)
             .padding(bottom = 28.dp),
     ) {
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -661,21 +808,24 @@ fun NumberFlowText(
 
 @Composable
 private fun VeloraSpeedGauge(
-    state: DrivingHudState,
+    speedLimitKmh: Int?,
+    isOverspeeding: Boolean,
+    isSchoolZoneAhead: Boolean,
+    inBuffer: Boolean,
     gaugeSize: Dp,
     limitFontSize: TextUnit,
 ) {
-    val limit = state.speedLimitKmh
+    val limit = speedLimitKmh
     var retainedLimit by remember { mutableIntStateOf(limit ?: 60) }
     if (limit != null && limit != retainedLimit) {
         SideEffect { retainedLimit = limit }
     }
     val displayLimit = limit ?: retainedLimit
-    val inBuffer = isInToleranceBuffer(state)
 
     val ringColor by animateColorAsState(
         targetValue = when {
-            state.isOverspeeding -> SignalCrimson
+            isOverspeeding -> SignalCrimson
+            isSchoolZoneAhead -> SchoolZoneYellow
             inBuffer -> AmberAlert
             else -> SilverWhite
         },
@@ -685,7 +835,8 @@ private fun VeloraSpeedGauge(
 
     val limitNumberColor by animateColorAsState(
         targetValue = when {
-            state.isOverspeeding -> SignalCrimson
+            isOverspeeding -> SignalCrimson
+            isSchoolZoneAhead -> SchoolZoneYellow
             inBuffer -> AmberAlert
             else -> SilverWhite
         },
@@ -696,7 +847,7 @@ private fun VeloraSpeedGauge(
     val infiniteTransition = rememberInfiniteTransition(label = "overspeedPulse")
     val pulseScale by infiniteTransition.animateFloat(
         initialValue = 1.0f,
-        targetValue = if (state.isOverspeeding && limit != null) 1.12f else 1.0f,
+        targetValue = if (isOverspeeding && limit != null) 1.12f else 1.0f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 550, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
@@ -738,7 +889,7 @@ private fun VeloraSpeedGauge(
         )
 
         AnimatedVisibility(
-            visible = limit != null && state.isOverspeeding,
+            visible = limit != null && isOverspeeding,
             enter = scaleIn(
                 animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
             ) + fadeIn(tween(200)),
@@ -799,12 +950,17 @@ private fun lerpFloat(start: Float, stop: Float, fraction: Float): Float {
 }
 
 @Composable
-private fun ActiveZoneAlertBanner(alertText: String?) {
+private fun ActiveZoneAlertBanner(
+    alertText: String?,
+    isSchoolZoneAhead: Boolean,
+) {
     var lastAlertText by remember { mutableStateOf<String?>(null) }
     if (alertText != null) {
         lastAlertText = alertText
     }
     val displayText = alertText ?: lastAlertText.orEmpty()
+    val bannerColor = if (isSchoolZoneAhead) SchoolZoneYellow else ZoneBannerAmber
+    val bannerBg = if (isSchoolZoneAhead) SchoolZoneYellowBg else ZoneBannerBg
 
     AnimatedVisibility(
         visible = alertText != null,
@@ -812,15 +968,15 @@ private fun ActiveZoneAlertBanner(alertText: String?) {
         exit = fadeOut(tween(durationMillis = 180, easing = FastOutSlowInEasing)),
     ) {
         Surface(
-            color = ZoneBannerBg,
+            color = bannerBg,
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, ZoneBannerAmber),
+            border = BorderStroke(1.dp, bannerColor),
         ) {
             Text(
                 text = displayText,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = ZoneBannerAmber,
+                color = bannerColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
@@ -829,37 +985,29 @@ private fun ActiveZoneAlertBanner(alertText: String?) {
     }
 }
 
-private enum class RoadStatusTone { IDLE, UNKNOWN_LIMIT, NORMAL, BUFFER_OR_ZONE, OVERSPEED }
-
-private data class RoadPillVisualState(
-    val stateCode: StateCode,
-    val vehicleLabel: String,
-    val label: String,
-    val tone: RoadStatusTone,
-)
+private enum class RoadStatusTone { IDLE, UNKNOWN_LIMIT, NORMAL, BUFFER_OR_ZONE, SCHOOL_AHEAD, OVERSPEED }
 
 @Composable
 private fun FlowingRoadContextTile(
-    state: DrivingHudState,
-    logCount: Int,
+    activeState: StateCode,
+    vehicleClass: VehicleClass,
+    headline: String,
+    tone: RoadStatusTone,
+    gpsOff: Boolean,
     onOpenLocationSettingsClick: () -> Unit,
 ) {
-    val inBuffer = isInToleranceBuffer(state)
-    val gpsOff = !state.isGpsEnabled
-    val tone = when {
-        gpsOff -> RoadStatusTone.BUFFER_OR_ZONE
-        !state.isTracking -> RoadStatusTone.IDLE
-        state.speedLimitKmh == null -> RoadStatusTone.UNKNOWN_LIMIT
-        state.isOverspeeding -> RoadStatusTone.OVERSPEED
-        inBuffer -> RoadStatusTone.BUFFER_OR_ZONE
-        else -> RoadStatusTone.NORMAL
-    }
-    val displayLabel = when {
-        gpsOff -> "GPS is Off · Enable Location"
-        !state.isTracking -> "Ready · $logCount alerts (3d)"
-        state.speedLimitKmh == null -> "${resolveUnknownStreetName(state)} · Limit Unknown"
-        else -> resolveRoadHeadline(state)
-    }
+    val dotColor by animateColorAsState(
+        targetValue = when (tone) {
+            RoadStatusTone.IDLE -> NeutralDotGray
+            RoadStatusTone.UNKNOWN_LIMIT -> NeutralDotGray
+            RoadStatusTone.OVERSPEED -> SignalCrimson
+            RoadStatusTone.SCHOOL_AHEAD -> SchoolZoneYellow
+            RoadStatusTone.BUFFER_OR_ZONE -> AmberAlert
+            RoadStatusTone.NORMAL -> StartEmerald
+        },
+        animationSpec = tween(240),
+        label = "roadStatusDot",
+    )
 
     Surface(
         color = ObsidianSurface,
@@ -869,88 +1017,92 @@ private fun FlowingRoadContextTile(
             if (gpsOff) mod.clickable { onOpenLocationSettingsClick() } else mod
         },
     ) {
-        AnimatedContent(
-            targetState = RoadPillVisualState(
-                stateCode = state.activeState,
-                vehicleLabel = state.vehicleClass.shortLabel,
-                label = displayLabel,
-                tone = tone,
-            ),
-            contentAlignment = Alignment.Center,
-            transitionSpec = {
-                (slideInHorizontally(tween(300, easing = FastOutSlowInEasing)) { it / 2 } + fadeIn(tween(300)))
-                    .togetherWith(
-                        slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { -it / 2 } + fadeOut(tween(200)),
-                    )
-            },
-            label = "roadTileTransition",
-        ) { pill ->
-            val dotColor by animateColorAsState(
-                targetValue = when (pill.tone) {
-                    RoadStatusTone.IDLE -> NeutralDotGray
-                    RoadStatusTone.UNKNOWN_LIMIT -> NeutralDotGray
-                    RoadStatusTone.OVERSPEED -> SignalCrimson
-                    RoadStatusTone.BUFFER_OR_ZONE -> AmberAlert
-                    RoadStatusTone.NORMAL -> StartEmerald
-                },
-                animationSpec = tween(240),
-                label = "roadStatusDot",
-            )
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+        ) {
+            Surface(
+                color = StatePillBg,
+                shape = RoundedCornerShape(8.dp),
             ) {
-                Surface(
-                    color = StatePillBg,
-                    shape = RoundedCornerShape(8.dp),
-                ) {
-                    Text(
-                        text = pill.stateCode.name,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = SilverWhite,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                    )
-                }
+                Text(
+                    text = activeState.name,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = SilverWhite,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                )
+            }
 
-                Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(6.dp))
 
+            AnimatedContent(
+                targetState = vehicleClass,
+                transitionSpec = {
+                    val movingRight = targetState == VehicleClass.TWO_WHEELER &&
+                        initialState != VehicleClass.TWO_WHEELER
+                    if (movingRight) {
+                        (slideInHorizontally(tween(170, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(150)))
+                            .togetherWith(
+                                slideOutHorizontally(tween(170, easing = FastOutSlowInEasing)) { -it } + fadeOut(tween(120)),
+                            )
+                    } else {
+                        (slideInHorizontally(tween(170, easing = FastOutSlowInEasing)) { -it } + fadeIn(tween(150)))
+                            .togetherWith(
+                                slideOutHorizontally(tween(170, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(120)),
+                            )
+                    }
+                },
+                label = "vehicleChipTransition",
+                modifier = Modifier.clipToBounds(),
+            ) { modeClass ->
                 Surface(
                     color = SegmentedTrack,
                     shape = RoundedCornerShape(8.dp),
                     border = BorderStroke(0.5.dp, ObsidianBorder),
                 ) {
                     Text(
-                        text = pill.vehicleLabel,
+                        text = modeClass.shortLabel,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         color = MutedSlate,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
                     )
                 }
+            }
 
-                Spacer(modifier = Modifier.width(9.dp))
+            Spacer(modifier = Modifier.width(9.dp))
 
+            AnimatedContent(
+                targetState = headline,
+                contentAlignment = Alignment.CenterStart,
+                transitionSpec = {
+                    (slideInHorizontally(tween(300, easing = FastOutSlowInEasing)) { it / 2 } + fadeIn(tween(300)))
+                        .togetherWith(
+                            slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { -it / 2 } + fadeOut(tween(200)),
+                        )
+                },
+                label = "roadNameTransition",
+                modifier = Modifier.weight(1f, fill = false),
+            ) { roadText ->
                 Text(
-                    text = pill.label,
+                    text = roadText,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                     color = SilverWhite,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-
-                Spacer(modifier = Modifier.width(9.dp))
-
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(dotColor),
                 )
             }
+
+            Spacer(modifier = Modifier.width(9.dp))
+
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
         }
     }
 }
@@ -1048,7 +1200,13 @@ private fun PermissionRecoveryBanner(
 
 @Composable
 private fun VeloraControlDock(
-    state: DrivingHudState,
+    isTracking: Boolean,
+    vehicleClass: VehicleClass,
+    hudMirrorMode: Boolean,
+    voiceAlerts: Boolean,
+    popupEnabled: Boolean,
+    showSpeedInPopup: Boolean,
+    showPopupMenu: Boolean,
     isLandscape: Boolean,
     permissionMode: LocationPermissionMode,
     hasOverlayPermission: Boolean,
@@ -1059,9 +1217,12 @@ private fun VeloraControlDock(
     onMirrorToggle: (Boolean) -> Unit,
     onVoiceToggle: (Boolean) -> Unit,
     onPopupClick: () -> Unit,
+    onPopupMenuOpen: () -> Unit,
+    onPopupMenuDismiss: () -> Unit,
+    onShowSpeedInPopupChange: (Boolean) -> Unit,
     onLogClick: () -> Unit,
 ) {
-    val popupActive = hasOverlayPermission && state.popupEnabled
+    val popupActive = hasOverlayPermission && popupEnabled
 
     Surface(
         color = ObsidianSurface.copy(alpha = 0.94f),
@@ -1076,7 +1237,7 @@ private fun VeloraControlDock(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 SlidingVehicleSelector(
-                    selectedVehicle = state.vehicleClass,
+                    selectedVehicle = vehicleClass,
                     onSelect = { vc ->
                         onInteract()
                         onVehicleClassChange(vc)
@@ -1085,44 +1246,47 @@ private fun VeloraControlDock(
                 )
 
                 StartStopPillButton(
-                    isTracking = state.isTracking,
+                    isTracking = isTracking,
                     permissionMode = permissionMode,
                     onClick = {
                         onInteract()
-                        if (state.isTracking) onStopClick() else onStartClick()
+                        if (isTracking) onStopClick() else onStartClick()
                     },
                     modifier = Modifier.weight(0.68f),
                 )
 
-                DockActionPill(
-                    label = "Popup",
-                    icon = Icons.Rounded.Layers,
+                DockPopupPillWithMenu(
                     active = popupActive,
+                    menuExpanded = showPopupMenu,
+                    showSpeedInPopup = showSpeedInPopup,
                     onClick = {
                         onInteract()
                         onPopupClick()
                     },
+                    onLongClick = onPopupMenuOpen,
+                    onDismissMenu = onPopupMenuDismiss,
+                    onShowSpeedInPopupChange = onShowSpeedInPopupChange,
                     modifier = Modifier.weight(0.50f),
                 )
 
                 DockActionPill(
                     label = "Mirror",
                     icon = Icons.Rounded.Flip,
-                    active = state.hudMirrorMode,
+                    active = hudMirrorMode,
                     onClick = {
                         onInteract()
-                        onMirrorToggle(!state.hudMirrorMode)
+                        onMirrorToggle(!hudMirrorMode)
                     },
                     modifier = Modifier.weight(0.50f),
                 )
 
                 DockActionPill(
                     label = "Voice",
-                    icon = if (state.voiceAlerts) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
-                    active = state.voiceAlerts,
+                    icon = if (voiceAlerts) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                    active = voiceAlerts,
                     onClick = {
                         onInteract()
-                        onVoiceToggle(!state.voiceAlerts)
+                        onVoiceToggle(!voiceAlerts)
                     },
                     modifier = Modifier.weight(0.50f),
                 )
@@ -1141,7 +1305,7 @@ private fun VeloraControlDock(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 SlidingVehicleSelector(
-                    selectedVehicle = state.vehicleClass,
+                    selectedVehicle = vehicleClass,
                     onSelect = { vc ->
                         onInteract()
                         onVehicleClassChange(vc)
@@ -1154,44 +1318,47 @@ private fun VeloraControlDock(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     StartStopPillButton(
-                        isTracking = state.isTracking,
+                        isTracking = isTracking,
                         permissionMode = permissionMode,
                         onClick = {
                             onInteract()
-                            if (state.isTracking) onStopClick() else onStartClick()
+                            if (isTracking) onStopClick() else onStartClick()
                         },
                         modifier = Modifier.weight(1.22f),
                     )
 
-                    DockActionPill(
-                        label = "Popup",
-                        icon = Icons.Rounded.Layers,
+                    DockPopupPillWithMenu(
                         active = popupActive,
+                        menuExpanded = showPopupMenu,
+                        showSpeedInPopup = showSpeedInPopup,
                         onClick = {
                             onInteract()
                             onPopupClick()
                         },
+                        onLongClick = onPopupMenuOpen,
+                        onDismissMenu = onPopupMenuDismiss,
+                        onShowSpeedInPopupChange = onShowSpeedInPopupChange,
                         modifier = Modifier.weight(0.84f),
                     )
 
                     DockActionPill(
                         label = "Mirror",
                         icon = Icons.Rounded.Flip,
-                        active = state.hudMirrorMode,
+                        active = hudMirrorMode,
                         onClick = {
                             onInteract()
-                            onMirrorToggle(!state.hudMirrorMode)
+                            onMirrorToggle(!hudMirrorMode)
                         },
                         modifier = Modifier.weight(0.84f),
                     )
 
                     DockActionPill(
                         label = "Voice",
-                        icon = if (state.voiceAlerts) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
-                        active = state.voiceAlerts,
+                        icon = if (voiceAlerts) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                        active = voiceAlerts,
                         onClick = {
                             onInteract()
-                            onVoiceToggle(!state.voiceAlerts)
+                            onVoiceToggle(!voiceAlerts)
                         },
                         modifier = Modifier.weight(0.84f),
                     )
@@ -1408,6 +1575,145 @@ private fun StartStopPillButton(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DockPopupPillWithMenu(
+    active: Boolean,
+    menuExpanded: Boolean,
+    showSpeedInPopup: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onDismissMenu: () -> Unit,
+    onShowSpeedInPopupChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val bgColor by animateColorAsState(
+        targetValue = if (active) Color(0xFF1F2433) else ObsidianInner,
+        animationSpec = tween(260),
+        label = "popupPillBg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (active) Color(0xFF47506B) else ObsidianBorder,
+        animationSpec = tween(260),
+        label = "popupPillBorder",
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (active) SilverWhite else MutedSlate,
+        animationSpec = tween(260),
+        label = "popupPillContent",
+    )
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.95f else 1.0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "popupPillScale",
+    )
+    val haptic = LocalHapticFeedback.current
+
+    Box(modifier = modifier) {
+        Surface(
+            color = bgColor,
+            contentColor = contentColor,
+            shape = RoundedCornerShape(20.dp),
+            border = BorderStroke(1.dp, borderColor),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(42.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .clip(RoundedCornerShape(20.dp))
+                .combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(),
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onClick()
+                    },
+                    onLongClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onLongClick()
+                    },
+                ),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Layers,
+                    contentDescription = "Popup",
+                    modifier = Modifier.size(15.dp),
+                )
+                Spacer(modifier = Modifier.width(3.dp))
+                Text(
+                    text = "Popup",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        DropdownMenu(
+            expanded = menuExpanded,
+            onDismissRequest = onDismissMenu,
+            offset = DpOffset(x = 0.dp, y = (-8).dp),
+            containerColor = Color(0xFF141720),
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, Color(0xFF2A2F40)),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .width(248.dp)
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onShowSpeedInPopupChange(!showSpeedInPopup)
+                    }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Show speedometer",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SilverWhite,
+                    )
+                    Text(
+                        text = "Live km/h below speed limit",
+                        fontSize = 11.sp,
+                        color = MutedSlate,
+                    )
+                }
+                Switch(
+                    checked = showSpeedInPopup,
+                    onCheckedChange = { enabled ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onShowSpeedInPopupChange(enabled)
+                    },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color(0xFF0C0D12),
+                        checkedTrackColor = SilverWhite,
+                        uncheckedThumbColor = MutedSlate,
+                        uncheckedTrackColor = SegmentedTrack,
+                        uncheckedBorderColor = ObsidianBorder,
+                    ),
                 )
             }
         }

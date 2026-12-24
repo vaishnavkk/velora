@@ -315,6 +315,16 @@ def init_db(db_path: Path) -> sqlite3.Connection:
         )
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE schools (
+            id INTEGER PRIMARY KEY,
+            name TEXT,
+            lat REAL,
+            lon REAL
+        )
+        """
+    )
     return conn
 
 
@@ -323,6 +333,7 @@ def finalize_db(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE INDEX idx_muni_bbox ON municipalities(min_lat, max_lat, min_lon, max_lon)"
     )
+    conn.execute("CREATE INDEX idx_schools_lat_lon ON schools(lat, lon)")
     conn.commit()
     conn.execute("VACUUM")
     conn.close()
@@ -706,10 +717,20 @@ def build_from_pbf(pbf_path: Path, db_path: Path) -> None:
         muni_rows,
     )
 
+    school_rows = list(fetch_kerala_schools_overpass().values())
+    conn.executemany(
+        """
+        INSERT OR REPLACE INTO schools
+        (id, name, lat, lon)
+        VALUES (?, ?, ?, ?)
+        """,
+        school_rows,
+    )
+
     finalize_db(conn)
     print(
         f"[PBF] Built {db_path} ({db_path.stat().st_size / 1e6:.2f} MB) with "
-        f"{len(road_rows)} Kerala classified roads & {len(muni_rows)} municipalities in {time.time()-t0:.1f}s."
+        f"{len(road_rows)} Kerala classified roads, {len(muni_rows)} municipalities & {len(school_rows)} schools in {time.time()-t0:.1f}s."
     )
 
 
@@ -737,9 +758,53 @@ def _post_overpass(query: str) -> Optional[dict]:
     return None
 
 
+def _school_element_uid(el_type: str, raw_id: int) -> int:
+    if el_type == "way":
+        return 1_000_000_000_000 + raw_id
+    if el_type == "relation":
+        return 2_000_000_000_000 + raw_id
+    return raw_id
+
+
+def fetch_kerala_schools_overpass() -> Dict[int, tuple]:
+    schools_by_id: Dict[int, tuple] = {}
+    for label, s_lat, w_lon, n_lat, e_lon in KERALA_TILES:
+        print(f"[Overpass] Fetching schools in tile {label} ({s_lat},{w_lon},{n_lat},{e_lon})...")
+        q = f"""
+        [out:json][timeout:35];
+        nwr({s_lat},{w_lon},{n_lat},{e_lon})["amenity"="school"];
+        out center tags;
+        """.strip()
+        payload = _post_overpass(q)
+        if not payload:
+            print(f"[Overpass] Warning: schools tile {label} failed, skipping.", file=sys.stderr)
+            continue
+        for el in payload.get("elements", []):
+            el_type = el.get("type")
+            raw_id = el.get("id")
+            if raw_id is None or el_type not in {"node", "way", "relation"}:
+                continue
+            lat = el.get("lat")
+            lon = el.get("lon")
+            if lat is None or lon is None:
+                center = el.get("center") or {}
+                lat = center.get("lat")
+                lon = center.get("lon")
+            if lat is None or lon is None:
+                continue
+            if not (KL_MIN_LAT <= lat <= KL_MAX_LAT and KL_MIN_LON <= lon <= KL_MAX_LON):
+                continue
+            tags = el.get("tags") or {}
+            name = (tags.get("name:en") or tags.get("name") or "").strip() or "School Zone"
+            uid = _school_element_uid(el_type, int(raw_id))
+            schools_by_id[uid] = (uid, name, round(float(lat), 6), round(float(lon), 6))
+    return schools_by_id
+
+
 def build_from_overpass(db_path: Path) -> bool:
     roads_by_id: Dict[int, tuple] = {}
     munis_by_id: Dict[int, tuple] = {}
+    schools_by_id: Dict[int, tuple] = {}
 
     for label, s_lat, w_lon, n_lat, e_lon in KERALA_TILES:
         print(f"[Overpass] Fetching tile {label} ({s_lat},{w_lon},{n_lat},{e_lon})...")
@@ -832,6 +897,8 @@ def build_from_overpass(db_path: Path) -> bool:
     if not roads_by_id:
         return False
 
+    schools_by_id = fetch_kerala_schools_overpass()
+
     conn = init_db(db_path)
     conn.executemany(
         """
@@ -849,10 +916,18 @@ def build_from_overpass(db_path: Path) -> bool:
         """,
         list(munis_by_id.values()),
     )
+    conn.executemany(
+        """
+        INSERT OR REPLACE INTO schools
+        (id, name, lat, lon)
+        VALUES (?, ?, ?, ?)
+        """,
+        list(schools_by_id.values()),
+    )
     finalize_db(conn)
     print(
         f"[Overpass] Built {db_path} ({db_path.stat().st_size / 1e6:.2f} MB) with "
-        f"{len(roads_by_id)} roads & {len(munis_by_id)} municipalities."
+        f"{len(roads_by_id)} roads, {len(munis_by_id)} municipalities & {len(schools_by_id)} schools."
     )
     return True
 
@@ -862,10 +937,11 @@ def verify_db_sample(db_path: Path) -> None:
     cur = conn.cursor()
     road_count = cur.execute("SELECT COUNT(*) FROM roads").fetchone()[0]
     muni_count = cur.execute("SELECT COUNT(*) FROM municipalities").fetchone()[0]
+    school_count = cur.execute("SELECT COUNT(*) FROM schools").fetchone()[0]
     nh66 = cur.execute("SELECT COUNT(*) FROM roads WHERE ref LIKE 'NH 66%'").fetchone()[0]
     nh544 = cur.execute("SELECT COUNT(*) FROM roads WHERE ref LIKE 'NH 544%'").fetchone()[0]
     sh1 = cur.execute("SELECT COUNT(*) FROM roads WHERE ref LIKE 'SH 1%'").fetchone()[0]
-    print(f"[Verify] roads={road_count}, municipalities={muni_count}, NH66={nh66}, NH544={nh544}, SH1={sh1}")
+    print(f"[Verify] roads={road_count}, municipalities={muni_count}, schools={school_count}, NH66={nh66}, NH544={nh544}, SH1={sh1}")
 
     def test_point(label: str, lat: float, lon: float) -> None:
         t_start = time.perf_counter()
@@ -903,9 +979,48 @@ def main() -> None:
     )
     parser.add_argument("--pbf", default="", help="Path to local southern-zone-latest.osm.pbf")
     parser.add_argument("--source", choices=["auto", "overpass", "pbf"], default="auto")
+    parser.add_argument(
+        "--schools-only",
+        action="store_true",
+        help="Populate/refresh the schools table from Overpass inside an existing kerala_roads.db",
+    )
     args = parser.parse_args()
 
     out_path = Path(args.out).resolve()
+
+    if args.schools_only:
+        if not out_path.exists():
+            print(f"[Error] {out_path} does not exist yet.", file=sys.stderr)
+            sys.exit(1)
+        schools_by_id = fetch_kerala_schools_overpass()
+        if not schools_by_id:
+            print("[Error] No schools fetched from Overpass.", file=sys.stderr)
+            sys.exit(1)
+        conn = sqlite3.connect(str(out_path))
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS schools (
+                id INTEGER PRIMARY KEY,
+                name TEXT,
+                lat REAL,
+                lon REAL
+            )
+            """
+        )
+        conn.execute("DELETE FROM schools")
+        conn.executemany(
+            """
+            INSERT OR REPLACE INTO schools (id, name, lat, lon)
+            VALUES (?, ?, ?, ?)
+            """,
+            list(schools_by_id.values()),
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_schools_lat_lon ON schools(lat, lon)")
+        conn.commit()
+        conn.execute("VACUUM")
+        conn.close()
+        verify_db_sample(out_path)
+        return
 
     if args.source in ("auto", "overpass") and not args.pbf:
         ok = build_from_overpass(out_path)
