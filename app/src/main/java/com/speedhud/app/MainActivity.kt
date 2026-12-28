@@ -105,6 +105,7 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 HudScreen(
                     state = hudState,
+                    appVersion = "v${BuildConfig.VERSION_NAME}",
                     overspeedEvents = overspeedEvents,
                     permissionMode = permissionMode,
                     hasOverlayPermission = hasOverlayPermission,

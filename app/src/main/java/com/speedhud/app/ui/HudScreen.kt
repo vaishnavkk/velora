@@ -161,6 +161,7 @@ private val ParkedDimGray = Color(0xFF3E4352)
 @Composable
 fun HudScreen(
     state: DrivingHudState,
+    appVersion: String = "v1.1.0",
     overspeedEvents: List<OverspeedEvent>,
     permissionMode: LocationPermissionMode,
     hasOverlayPermission: Boolean,
@@ -382,42 +383,55 @@ fun HudScreen(
                 }
 
                 AnimatedVisibility(visible = controlsVisible) {
-                    VeloraControlDock(
-                        isTracking = state.isTracking,
-                        vehicleClass = state.vehicleClass,
-                        hudMirrorMode = state.hudMirrorMode,
-                        voiceAlerts = state.voiceAlerts,
-                        popupEnabled = state.popupEnabled,
-                        showSpeedInPopup = state.showSpeedInPopup,
-                        showPopupMenu = showPopupMenu,
-                        isLandscape = isLandscape,
-                        permissionMode = permissionMode,
-                        hasOverlayPermission = hasOverlayPermission,
-                        onInteract = { interactionTick++ },
-                        onStartClick = onStartClick,
-                        onStopClick = onStopClick,
-                        onVehicleClassChange = onVehicleClassChange,
-                        onMirrorToggle = onMirrorToggle,
-                        onVoiceToggle = onVoiceToggle,
-                        onPopupClick = onPopupClick,
-                        onPopupMenuOpen = {
-                            interactionTick++
-                            showPopupMenu = true
-                        },
-                        onPopupMenuDismiss = {
-                            interactionTick++
-                            showPopupMenu = false
-                        },
-                        onShowSpeedInPopupChange = { enabled ->
-                            interactionTick++
-                            onShowSpeedInPopupChange(enabled)
-                        },
-                        onLogClick = {
-                            interactionTick++
-                            onOpenLogs()
-                            showLogSheet = true
-                        },
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        VeloraControlDock(
+                            isTracking = state.isTracking,
+                            vehicleClass = state.vehicleClass,
+                            hudMirrorMode = state.hudMirrorMode,
+                            voiceAlerts = state.voiceAlerts,
+                            popupEnabled = state.popupEnabled,
+                            showSpeedInPopup = state.showSpeedInPopup,
+                            showPopupMenu = showPopupMenu,
+                            isLandscape = isLandscape,
+                            permissionMode = permissionMode,
+                            hasOverlayPermission = hasOverlayPermission,
+                            onInteract = { interactionTick++ },
+                            onStartClick = onStartClick,
+                            onStopClick = onStopClick,
+                            onVehicleClassChange = onVehicleClassChange,
+                            onMirrorToggle = onMirrorToggle,
+                            onVoiceToggle = onVoiceToggle,
+                            onPopupClick = onPopupClick,
+                            onPopupMenuOpen = {
+                                interactionTick++
+                                showPopupMenu = true
+                            },
+                            onPopupMenuDismiss = {
+                                interactionTick++
+                                showPopupMenu = false
+                            },
+                            onShowSpeedInPopupChange = { enabled ->
+                                interactionTick++
+                                onShowSpeedInPopupChange(enabled)
+                            },
+                            onLogClick = {
+                                interactionTick++
+                                onOpenLogs()
+                                showLogSheet = true
+                            },
+                        )
+
+                        Text(
+                            text = "Velora · $appVersion",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            letterSpacing = 1.5.sp,
+                            color = WordmarkGray,
+                        )
+                    }
                 }
             }
         }
@@ -433,6 +447,7 @@ fun HudScreen(
         ) {
             OverspeedLogSheetContent(
                 events = overspeedEvents,
+                appVersion = appVersion,
                 onClear = onClearLogs,
             )
         }
@@ -601,6 +616,7 @@ private fun CenterRoadPillLayer(
 @Composable
 private fun OverspeedLogSheetContent(
     events: List<OverspeedEvent>,
+    appVersion: String,
     onClear: () -> Unit,
 ) {
     val formatter = remember { SimpleDateFormat("dd MMM · h:mm a", Locale.US) }
@@ -617,12 +633,19 @@ private fun OverspeedLogSheetContent(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = "Overspeed Log · Last 3 Days",
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-                color = SilverWhite,
-            )
+            Column {
+                Text(
+                    text = "Overspeed Log · Last 3 Days",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = SilverWhite,
+                )
+                Text(
+                    text = "Velora $appVersion",
+                    fontSize = 11.sp,
+                    color = MutedSlate,
+                )
+            }
             if (events.isNotEmpty()) {
                 TextButton(onClick = onClear) {
                     Text(
